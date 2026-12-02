@@ -1,0 +1,800 @@
+import React, { useEffect, useState } from 'react';
+import {
+  AlertTriangle,
+  Bell,
+  CalendarClock,
+  CheckCircle2,
+  ClipboardCheck,
+  Download,
+  RefreshCw,
+  Send,
+  UserCheck,
+} from 'lucide-react';
+import { COLLECTIONS } from '../../config/firebase';
+import { useAuth } from '../../context/AuthContext';
+import {
+  detectAttendanceAnomalies,
+  findAndRankSubstitutesForLeave,
+  generateExamTimetable,
+  generateIaTimetable,
+  SubstituteCandidate,
+} from '../../engine/academicEngines';
+import {
+  batchSaveDocuments,
+  fetchCollection,
+  saveDocument,
+  updateDocument,
+} from '../../services/firestoreService';
+import {
+  AttendanceRecord,
+  ClassSession,
+  Classroom,
+  Exam,
+  Faculty,
+  IATimetableItem,
+  LeaveRequest,
+  NotificationItem,
+  ProfileChangeRequest,
+  Student,
+  Subject,
+  Timetable,
+  User,
+} from '../../types/models';
+import { DashboardLayout } from '../../components/Layout';
+import { exportAuditReportPdf } from '../../utils/timetablePdfExporter';
+import { formatCollegeName } from '../../utils/collegeIdentity';
+
+export function AdminAttendanceAuditPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [filterDate, setFilterDate] = useState('');
+  const [filterSec, setFilterSec] = useState('ALL');
+
+  useEffect(() => {
+    fetchCollection<AttendanceRecord>(COLLECTIONS.ATTENDANCE, collegeId).then(setRecords);
+    fetchCollection<ClassSession>(COLLECTIONS.CLASS_SESSIONS, collegeId).then(setSessions);
+  }, [collegeId]);
+
+  const anomalies = detectAttendanceAnomalies(records);
+  const filtered = records.filter((r) => {
+    if (filterDate && r.date !== filterDate) return false;
+    if (filterSec !== 'ALL' && (r.section || '').toUpperCase() !== filterSec) return false;
+    return true;
+  });
+  const presentCount = filtered.filter((r) => r.present || r.status === 'PRESENT').length;
+
+  return (
+    <DashboardLayout title="Attendance Register & Audit" subtitle="Monitor live student attendance logs and anomaly alerts">
+      <div className="space-y-5">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Logged Entries (Filtered)</p>
+            <p className="text-2xl font-extrabold text-campus-800">{filtered.length}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Present Rate</p>
+            <p className="text-2xl font-extrabold text-emerald-700">
+              {filtered.length ? `${Math.round((presentCount * 100) / filtered.length)}%` : '0%'}
+            </p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">AI Audit Anomalies</p>
+            <p className={`text-2xl font-extrabold ${anomalies.length ? 'text-amber-600' : 'text-emerald-700'}`}>
+              {anomalies.length}
+            </p>
+          </div>
+        </div>
+
+        {anomalies.length > 0 && (
+          <div className="bg-amber-50 p-4 rounded-2xl border border-amber-200 space-y-2">
+            <h3 className="text-xs font-bold text-amber-900 flex items-center gap-1.5">
+              <AlertTriangle size={15} /> Detected Attendance Anomalies
+            </h3>
+            {anomalies.map((a, idx) => (
+              <p key={idx} className="text-xs text-amber-800">
+                • [{a.severity}] {a.anomalyType}: {a.description}
+              </p>
+            ))}
+          </div>
+        )}
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap gap-3 items-center">
+          <input
+            type="date"
+            value={filterDate}
+            onChange={(e) => setFilterDate(e.target.value)}
+            className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+          />
+          <select
+            value={filterSec}
+            onChange={(e) => setFilterSec(e.target.value)}
+            className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+          >
+            <option value="ALL">All Sections</option>
+            {['A', 'B', 'C', 'D'].map((s) => (
+              <option key={s} value={s}>Section {s}</option>
+            ))}
+          </select>
+          <span className="text-xs text-slate-500 ml-auto">
+            Active Scheduled Weekly Sessions: {sessions.length}
+          </span>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
+          <table className="w-full text-xs text-left">
+            <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-600">
+              <tr>
+                <th className="p-3">Date</th>
+                <th className="p-3">Student & USN</th>
+                <th className="p-3">Subject & Cohort</th>
+                <th className="p-3">Marked By</th>
+                <th className="p-3">Status</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {filtered.slice(0, 100).map((r, idx) => (
+                <tr key={r.id || idx}>
+                  <td className="p-3 font-mono">{r.date}</td>
+                  <td className="p-3 font-semibold">{r.studentName} ({r.usn || r.studentUsn || '—'})</td>
+                  <td className="p-3">{r.subjectName} • Sec {r.section || 'A'}</td>
+                  <td className="p-3 text-slate-500">{r.teacherName || r.teacherUid || 'Faculty'}</td>
+                  <td className="p-3">
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        r.present || r.status === 'PRESENT'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : 'bg-red-50 text-red-700'
+                      }`}
+                    >
+                      {r.present || r.status === 'PRESENT' ? 'PRESENT' : 'ABSENT'}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function AdminSubstitutionPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [faculty, setFaculty] = useState<Faculty[]>([]);
+  const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [selectedLeave, setSelectedLeave] = useState<LeaveRequest | null>(null);
+  const [candidates, setCandidates] = useState<SubstituteCandidate[]>([]);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const load = () => {
+    Promise.all([
+      fetchCollection<LeaveRequest>(COLLECTIONS.LEAVE_REQUESTS, collegeId),
+      fetchCollection<Faculty>(COLLECTIONS.FACULTY, collegeId),
+      fetchCollection<ClassSession>(COLLECTIONS.CLASS_SESSIONS, collegeId),
+    ]).then(([lr, fac, cs]) => {
+      setLeaves(lr.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setFaculty(fac);
+      setSessions(cs);
+    });
+  };
+  useEffect(() => {
+    load();
+  }, [collegeId]);
+
+  const inspectLeave = (lr: LeaveRequest) => {
+    setSelectedLeave(lr);
+    const affected = sessions.filter(
+      (s) =>
+        s.facultyId === lr.applicantId ||
+        s.teacherUid === lr.applicantId ||
+        (s.teacherName || '').toLowerCase() === (lr.applicantName || '').toLowerCase()
+    );
+    const ranked = findAndRankSubstitutesForLeave(
+      lr,
+      affected,
+      faculty,
+      sessions,
+      leaves.filter((l) => l.status === 'APPROVED')
+    );
+    setCandidates(ranked);
+  };
+
+  const approveWithSubstitute = async (cand?: SubstituteCandidate) => {
+    if (!selectedLeave) return;
+    await updateDocument(COLLECTIONS.LEAVE_REQUESTS, selectedLeave.id, {
+      status: 'APPROVED',
+      substitutedFacultyId: cand?.facultyId || '',
+      substitutedFacultyName: cand?.facultyName || 'Department Substitute',
+    });
+
+    if (cand) {
+      const notifId = `NOTIF_SUB_${Date.now()}`;
+      await saveDocument(COLLECTIONS.NOTIFICATIONS, notifId, {
+        id: notifId,
+        title: 'Leave Approved & Substitute Assigned',
+        message: `${selectedLeave.applicantName} leave (${selectedLeave.startDate} to ${selectedLeave.endDate}) approved. Substitute: ${cand.facultyName}.`,
+        type: 'SUBSTITUTION',
+        collegeId,
+        recipientRole: 'TEACHER',
+        timestamp: String(Date.now()),
+        createdAt: Date.now(),
+      });
+    }
+    setStatusMsg(`Approved leave for ${selectedLeave.applicantName}${cand ? ` with substitute ${cand.facultyName}` : ''}.`);
+    setSelectedLeave(null);
+    load();
+  };
+
+  return (
+    <DashboardLayout title="Leave Approvals & AI Teacher Substitution" subtitle="Rank qualified, conflict-free substitute faculty automatically">
+      <div className="space-y-5">
+        {statusMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
+            {statusMsg}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">Leave Requests ({leaves.length})</h3>
+            {leaves.length === 0 ? (
+              <p className="text-xs text-slate-500">No leave requests found.</p>
+            ) : (
+              leaves.map((lr) => (
+                <div
+                  key={lr.id}
+                  onClick={() => inspectLeave(lr)}
+                  className={`p-3.5 rounded-xl border cursor-pointer ${
+                    selectedLeave?.id === lr.id ? 'bg-campus-50 border-campus-700' : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex justify-between items-start">
+                    <span className="font-bold text-sm text-slate-900">{lr.applicantName}</span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                        lr.status === 'APPROVED'
+                          ? 'bg-emerald-50 text-emerald-700'
+                          : lr.status === 'REJECTED'
+                          ? 'bg-red-50 text-red-700'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}
+                    >
+                      {lr.status}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-1">
+                    {lr.startDate} to {lr.endDate} • {lr.reason}
+                  </p>
+                  {lr.substitutedFacultyName && (
+                    <p className="text-[11px] font-semibold text-campus-700 mt-1">
+                      Substitute: {lr.substitutedFacultyName}
+                    </p>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <RefreshCw size={16} className="text-campus-700" /> AI Ranked Substitute Recommendations
+            </h3>
+            {!selectedLeave ? (
+              <p className="text-xs text-slate-500">Select a leave request on the left to evaluate substitute candidates.</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => approveWithSubstitute(candidates[0])}
+                    className="px-3 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                  >
+                    Approve (Auto-Best Substitute)
+                  </button>
+                  <button
+                    onClick={async () => {
+                      await updateDocument(COLLECTIONS.LEAVE_REQUESTS, selectedLeave.id, { status: 'REJECTED' });
+                      setSelectedLeave(null);
+                      load();
+                    }}
+                    className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs font-bold"
+                  >
+                    Reject
+                  </button>
+                </div>
+
+                {candidates.slice(0, 8).map((c) => (
+                  <div key={c.facultyId} className="p-3 rounded-xl border border-slate-200 flex justify-between items-start gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-bold text-xs text-slate-900">{c.facultyName}</span>
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-campus-800 text-[10px] font-bold">
+                          Score: {c.score.toFixed(0)}
+                        </span>
+                        {c.isSubjectMatch && (
+                          <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                            Subject Match
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-slate-600 mt-1">{c.rationale}</p>
+                      <p className="text-[10px] text-slate-500">{c.constraintsNotice}</p>
+                    </div>
+                    <button
+                      onClick={() => approveWithSubstitute(c)}
+                      className="px-2.5 py-1.5 rounded-lg bg-campus-700 text-white text-[11px] font-bold shrink-0"
+                    >
+                      Assign
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function AdminProfileChangeRequestsPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [requests, setRequests] = useState<ProfileChangeRequest[]>([]);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const load = () => {
+    fetchCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS, collegeId).then((list) =>
+      setRequests(list.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)))
+    );
+  };
+  useEffect(() => {
+    load();
+  }, [collegeId]);
+
+  const handleApprove = async (req: ProfileChangeRequest) => {
+    const userUpdates: Record<string, any> = {};
+    if (req.fieldName === 'Display Name') userUpdates.name = req.requestedValue;
+    else if (req.fieldName === 'Contact Phone Number') userUpdates.phone = req.requestedValue;
+    else if (req.fieldName === 'Profile Photo Link') userUpdates.photoUrl = req.requestedValue;
+    else if (req.fieldName.includes('Semester')) {
+      const semDigits = req.requestedValue.replace(/[^0-9]/g, '');
+      userUpdates.semester = semDigits || '7';
+    }
+
+    await saveDocument(COLLECTIONS.USERS, req.userUid, userUpdates);
+    await updateDocument(COLLECTIONS.PROFILE_CHANGE_REQUESTS, req.id, {
+      status: 'APPROVED',
+      reviewedAt: Date.now(),
+    });
+    setStatusMsg(`Approved and applied update for ${req.userName}.`);
+    load();
+  };
+
+  return (
+    <DashboardLayout title="Profile Change Approvals" subtitle="Verify and apply Faculty & Student modification requests">
+      <div className="space-y-4">
+        {statusMsg && <div className="p-3 rounded-xl bg-emerald-50 text-xs font-bold text-emerald-800">{statusMsg}</div>}
+        {requests.length === 0 ? (
+          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+            No profile change requests submitted yet.
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {requests.map((r) => (
+              <div key={r.id} className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <UserCheck size={15} className="text-campus-700" />
+                    <span className="font-bold text-sm text-slate-900">{r.userName}</span>
+                    <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{r.userRole}</span>
+                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-bold">{r.status}</span>
+                  </div>
+                  <p className="text-xs text-slate-700 mt-1">
+                    <strong>{r.fieldName}:</strong> "{r.previousValue}" → <strong>"{r.requestedValue}"</strong>
+                  </p>
+                  <p className="text-[11px] text-slate-500">Reason: {r.reason}</p>
+                </div>
+                {r.status === 'PENDING' && (
+                  <div className="flex gap-2">
+                    <button
+                      onClick={() => handleApprove(r)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
+                    >
+                      Approve & Apply
+                    </button>
+                    <button
+                      onClick={() =>
+                        updateDocument(COLLECTIONS.PROFILE_CHANGE_REQUESTS, r.id, {
+                          status: 'REJECTED',
+                          reviewedAt: Date.now(),
+                        }).then(load)
+                      }
+                      className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold"
+                    >
+                      Reject
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function ExamAndIASchedulingPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [iaItems, setIaItems] = useState<IATimetableItem[]>([]);
+  const [exams, setExams] = useState<Exam[]>([]);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
+  const [rooms, setRooms] = useState<Classroom[]>([]);
+  const [facultyUsers, setFacultyUsers] = useState<User[]>([]);
+  const [form, setForm] = useState({ iaName: 'IA-1', subjectCode: '', date: '', timeSlot: '09:30 AM - 11:00 AM', roomNo: '101' });
+
+  const load = () => {
+    fetchCollection<IATimetableItem>(COLLECTIONS.IA_TIMETABLES, collegeId).then(setIaItems);
+    fetchCollection<Exam>(COLLECTIONS.EXAMS, collegeId).then(setExams);
+    fetchCollection<Subject>(COLLECTIONS.SUBJECTS, collegeId).then(setSubjects);
+    fetchCollection<Classroom>(COLLECTIONS.CLASSROOMS, collegeId).then(setRooms);
+    fetchCollection<User>(COLLECTIONS.USERS, collegeId).then((u) =>
+      setFacultyUsers(u.filter((x) => x.role === 'TEACHER'))
+    );
+  };
+  useEffect(() => {
+    load();
+  }, [collegeId]);
+
+  const handleAddIa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = `IA_${Date.now()}`;
+    const sub = subjects.find((s) => (s.code || s.subjectCode) === form.subjectCode);
+    await saveDocument(COLLECTIONS.IA_TIMETABLES, id, {
+      id,
+      collegeId,
+      departmentId: currentUser?.departmentId || 'DEP_1791378689578',
+      semester: sub?.semester || 7,
+      iaName: form.iaName,
+      subjectCode: form.subjectCode.toUpperCase(),
+      subjectName: sub?.name || sub?.subjectName || form.subjectCode,
+      date: form.date,
+      timeSlot: form.timeSlot,
+      roomNo: form.roomNo,
+    });
+    setForm({ ...form, subjectCode: '', date: '' });
+    load();
+  };
+
+  return (
+    <DashboardLayout title="Exam & Internal Assessment Scheduling" subtitle="Manage IA-1/2/3 & SEE Schedules with AI Auto-Scheduling">
+      <div className="space-y-6">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <CalendarClock size={16} className="text-campus-700" /> Internal Assessment (IA) Scheduler
+            </h3>
+            <div className="flex gap-2">
+              <button
+                onClick={async () => {
+                  const gen = generateIaTimetable(collegeId, 'DEP_1791378689578', 7, 'IA-1', subjects);
+                  await batchSaveDocuments(COLLECTIONS.IA_TIMETABLES, gen.map((g) => ({ id: g.id, data: g })));
+                  load();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-indigo-50 text-indigo-700 text-xs font-bold"
+              >
+                Auto-Generate IA-1 (Sem 7)
+              </button>
+              <button
+                onClick={async () => {
+                  const gen = generateExamTimetable(collegeId, subjects, rooms, facultyUsers, '2026-12-15');
+                  await batchSaveDocuments(COLLECTIONS.EXAMS, gen.map((g) => ({ id: g.id, data: g })));
+                  load();
+                }}
+                className="px-3 py-1.5 rounded-lg bg-campus-700 text-white text-xs font-bold"
+              >
+                Auto-Generate SEE Exams
+              </button>
+            </div>
+          </div>
+
+          <form onSubmit={handleAddIa} className="grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+            <select
+              value={form.iaName}
+              onChange={(e) => setForm({ ...form, iaName: e.target.value })}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="IA-1">IA-1</option>
+              <option value="IA-2">IA-2</option>
+              <option value="IA-3">IA-3</option>
+            </select>
+            <input
+              type="text"
+              placeholder="Subject Code *"
+              value={form.subjectCode}
+              onChange={(e) => setForm({ ...form, subjectCode: e.target.value })}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              required
+            />
+            <input
+              type="date"
+              value={form.date}
+              onChange={(e) => setForm({ ...form, date: e.target.value })}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              required
+            />
+            <input
+              type="text"
+              placeholder="Time Slot"
+              value={form.timeSlot}
+              onChange={(e) => setForm({ ...form, timeSlot: e.target.value })}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            />
+            <input
+              type="text"
+              placeholder="Room No"
+              value={form.roomNo}
+              onChange={(e) => setForm({ ...form, roomNo: e.target.value })}
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            />
+            <button type="submit" className="px-3 py-2 rounded-lg bg-campus-700 text-white text-xs font-bold">
+              + Schedule IA
+            </button>
+          </form>
+
+          <div className="divide-y divide-slate-100 text-xs">
+            {iaItems.map((it) => (
+              <div key={it.id} className="py-2.5 flex justify-between">
+                <span>
+                  <strong className="text-campus-800">{it.iaName}</strong> • {it.subjectName} ({it.subjectCode})
+                </span>
+                <span className="text-slate-600">{it.date} | {it.timeSlot} | Room {it.roomNo}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900">Published SEE / University Exams ({exams.length})</h3>
+          <div className="divide-y divide-slate-100 text-xs">
+            {exams.map((ex) => (
+              <div key={ex.id} className="py-2.5 flex justify-between">
+                <span>
+                  <strong>{ex.subjectName}</strong> ({ex.subjectCode}) — Sem {ex.semester}
+                </span>
+                <span className="text-slate-600">
+                  {ex.date} | {ex.startTime}-{ex.endTime} | Hall {ex.hallNumber}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function AdminReportsPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [m, setM] = useState({ fac: 0, stu: 0, cr: 0, lab: 0, assign: 0, tt: 0, att: 0 });
+
+  useEffect(() => {
+    Promise.all([
+      fetchCollection(COLLECTIONS.FACULTY, collegeId),
+      fetchCollection(COLLECTIONS.STUDENTS, collegeId),
+      fetchCollection(COLLECTIONS.CLASSROOMS, collegeId),
+      fetchCollection(COLLECTIONS.LABORATORIES, collegeId),
+      fetchCollection(COLLECTIONS.CLASS_ASSIGNMENTS, collegeId),
+      fetchCollection(COLLECTIONS.TIMETABLES, collegeId),
+      fetchCollection(COLLECTIONS.ATTENDANCE, collegeId),
+    ]).then(([fac, stu, cr, lab, assign, tt, att]) =>
+      setM({ fac: fac.length, stu: stu.length, cr: cr.length, lab: lab.length, assign: assign.length, tt: tt.length, att: att.length })
+    );
+  }, [collegeId]);
+
+  const cName = formatCollegeName(currentUser?.collegeName);
+  const lines = [
+    `INSTITUTIONAL AUDIT & SCHEDULING REPORT`,
+    `========================================`,
+    `Institution: ${cName}`,
+    `Tenant College ID: ${collegeId}`,
+    `Academic Cycle: 2026-2027`,
+    ``,
+    `1. FACULTY METRICS: ${m.fac} Registered Faculty Members`,
+    `2. STUDENT ENROLLMENT: ${m.stu} Enrolled Students | ${m.att} Attendance Entries`,
+    `3. PHYSICAL INFRASTRUCTURE: ${m.cr} Classrooms + ${m.lab} Laboratories = ${m.cr + m.lab} Venues`,
+    `4. SCHEDULING & CURRICULUM: ${m.assign} Course Mappings | ${m.tt} Published Timetables`,
+  ];
+
+  return (
+    <DashboardLayout title="Institutional Reports & Analytics" subtitle="Live Firestore institutional audit summary & PDF export">
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-5">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-900">Institutional Audit Summary</h3>
+          <button
+            onClick={() => exportAuditReportPdf(lines, cName)}
+            className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download size={14} /> Export Audit Report PDF
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          {[
+            { label: 'Total Faculty', val: m.fac, max: 50 },
+            { label: 'Total Students', val: m.stu, max: 300 },
+            { label: 'Learning Venues', val: m.cr + m.lab, max: 40 },
+            { label: 'Published Timetables', val: m.tt, max: 20 },
+          ].map((b) => (
+            <div key={b.label} className="p-4 rounded-xl bg-slate-50 border border-slate-200">
+              <div className="text-xs text-slate-500">{b.label}</div>
+              <div className="text-2xl font-extrabold text-campus-800 mt-1">{b.val}</div>
+              <div className="h-1.5 bg-slate-200 rounded-full mt-2 overflow-hidden">
+                <div className="h-full bg-campus-700" style={{ width: `${Math.min(100, (b.val * 100) / b.max)}%` }} />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <pre className="p-4 rounded-xl bg-slate-900 text-slate-100 text-xs font-mono whitespace-pre-wrap">
+          {lines.join('\n')}
+        </pre>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function NotificationBroadcastPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
+  const [role, setRole] = useState('ALL');
+  const [history, setHistory] = useState<NotificationItem[]>([]);
+
+  const load = () => {
+    fetchCollection<NotificationItem>(COLLECTIONS.NOTIFICATIONS, collegeId).then((l) =>
+      setHistory(l.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)))
+    );
+  };
+  useEffect(() => {
+    load();
+  }, [collegeId]);
+
+  const handleBroadcast = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const id = `NOTIF_${Date.now()}`;
+    await saveDocument(COLLECTIONS.NOTIFICATIONS, id, {
+      id,
+      collegeId,
+      title: title.trim(),
+      message: message.trim(),
+      type: 'ANNOUNCEMENT',
+      recipientRole: role,
+      timestamp: String(Date.now()),
+      createdAt: Date.now(),
+    });
+    setTitle('');
+    setMessage('');
+    load();
+  };
+
+  return (
+    <DashboardLayout title="Notifications & Broadcasts" subtitle="Send institutional announcements synced to Android & Web">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <form onSubmit={handleBroadcast} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Send size={15} className="text-campus-700" /> Dispatch Broadcast
+          </h3>
+          <input
+            type="text"
+            placeholder="Announcement Title *"
+            value={title}
+            onChange={(e) => setTitle(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            required
+          />
+          <select
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+          >
+            <option value="ALL">All Campus Users</option>
+            <option value="TEACHER">Faculty Only</option>
+            <option value="STUDENT">Students Only</option>
+          </select>
+          <textarea
+            rows={4}
+            placeholder="Announcement details..."
+            value={message}
+            onChange={(e) => setMessage(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            required
+          />
+          <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
+            Broadcast Now
+          </button>
+        </form>
+
+        <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+            <Bell size={15} className="text-campus-700" /> Recent Broadcasts ({history.length})
+          </h3>
+          <div className="space-y-2.5">
+            {history.map((n) => (
+              <div key={n.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
+                <div className="flex justify-between">
+                  <span className="font-bold text-xs text-slate-900">{n.title}</span>
+                  <span className="text-[10px] px-2 py-0.5 rounded bg-blue-100 text-campus-800 font-bold">
+                    {n.recipientRole || 'ALL'}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 mt-1">{n.message}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function DataReconciliationPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const [report, setReport] = useState<{ label: string; count: number; status: string }[]>([]);
+
+  const verify = async () => {
+    const cols = [
+      { label: 'Faculty Master', col: COLLECTIONS.FACULTY },
+      { label: 'Students Master', col: COLLECTIONS.STUDENTS },
+      { label: 'Subjects', col: COLLECTIONS.SUBJECTS },
+      { label: 'Class Assignments', col: COLLECTIONS.CLASS_ASSIGNMENTS },
+      { label: 'Class Sessions', col: COLLECTIONS.CLASS_SESSIONS },
+      { label: 'Published Timetables', col: COLLECTIONS.TIMETABLES },
+      { label: 'Attendance Records', col: COLLECTIONS.ATTENDANCE },
+      { label: 'Leave Requests', col: COLLECTIONS.LEAVE_REQUESTS },
+    ];
+    const res = await Promise.all(
+      cols.map(async (c) => {
+        const items = await fetchCollection(c.col, collegeId);
+        return { label: c.label, count: items.length, status: items.length > 0 ? 'VERIFIED' : 'EMPTY' };
+      })
+    );
+    setReport(res);
+  };
+
+  useEffect(() => {
+    verify();
+  }, [collegeId]);
+
+  return (
+    <DashboardLayout title="Master Data Verification & Integrity" subtitle={`Read-only audit for tenant ${collegeId}`}>
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-4">
+        <div className="flex items-center justify-between">
+          <h3 className="text-sm font-bold text-slate-900">Firestore Collection Integrity Report</h3>
+          <button onClick={verify} className="px-3 py-1.5 rounded-lg bg-campus-700 text-white text-xs font-bold">
+            Re-Verify Now
+          </button>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {report.map((r) => (
+            <div key={r.label} className="p-3.5 rounded-xl border border-slate-200 flex items-center justify-between">
+              <span className="text-xs font-bold text-slate-800">{r.label}</span>
+              <span className="text-xs font-bold text-emerald-700 flex items-center gap-1.5">
+                <CheckCircle2 size={14} /> {r.count} docs ({r.status})
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}

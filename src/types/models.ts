@@ -1,0 +1,549 @@
+export type UserRole =
+  | 'OFFICIAL_OWNER'
+  | 'COLLEGE_ADMIN'
+  | 'ADMIN'
+  | 'HOD'
+  | 'TEACHER'
+  | 'STUDENT';
+
+export interface User {
+  uid: string;
+  name: string;
+  email: string;
+  role: UserRole | string;
+  collegeId: string;
+  departmentId?: string;
+  phone?: string;
+  active?: boolean;
+  createdAt?: number | any;
+  subjects?: string[];
+  specialization?: string;
+  designation?: string;
+  qualification?: string;
+  experience?: string;
+  expertise?: string;
+  usn?: string;
+  degree?: string;
+  year?: string;
+  semester?: string;
+  sectionId?: string;
+  collegeName?: string;
+  admissionType?: string;
+  departmentName?: string;
+  collegeAddress?: string;
+  collegeCode?: string;
+  photoUrl?: string;
+  facultyId?: string;
+}
+
+export interface College {
+  id: string;
+  name: string;
+  code: string;
+  address: string;
+  contactEmail: string;
+  contactPhone: string;
+  active: boolean;
+  createdAt?: number;
+}
+
+export interface Department {
+  id: string;
+  collegeId: string;
+  name: string;
+  departmentName?: string;
+  code: string;
+  departmentCode?: string;
+  hodName?: string;
+  description?: string;
+}
+
+export interface Semester {
+  id: string;
+  collegeId: string;
+  departmentId: string;
+  semesterNumber: number;
+  semesterName: string;
+  academicYear: string;
+}
+
+export interface Section {
+  id: string;
+  collegeId: string;
+  departmentId: string;
+  departmentName?: string;
+  semester: number;
+  semesterNumber?: number;
+  semesterId?: string;
+  academicYear?: string;
+  sectionName: string;
+  studentCount: number;
+}
+
+export interface Classroom {
+  id: string;
+  collegeId: string;
+  roomNumber: string;
+  buildingBlock?: string;
+  building?: string;
+  capacity: number;
+  available: boolean;
+  hasProjector?: boolean;
+  hasSmartDisplay?: boolean;
+  hasLabEquipment?: boolean;
+  lab?: boolean;
+  supportedSubjectIds?: string[];
+  supportedSubjectNames?: string[];
+}
+
+export interface Laboratory {
+  id: string;
+  collegeId: string;
+  departmentId?: string;
+  labName: string;
+  roomNumber: string;
+  labNumber?: string;
+  capacity: number;
+  labType?: string;
+  hasProjector?: boolean;
+  hasSmartDisplay?: boolean;
+  supportedSubjectIds?: string[];
+  supportedSubjectNames?: string[];
+}
+
+export interface Faculty {
+  id: string;
+  uid?: string;
+  collegeId: string;
+  departmentId: string;
+  name: string;
+  email: string;
+  phone?: string;
+  designation: string;
+  shortName?: string;
+  qualification?: string;
+  experience?: string;
+  specialization?: string;
+  expertise?: string;
+  workloadHours?: number;
+  maxWorkloadHours?: number;
+  maxLoadPerWeek?: number;
+  qualifiedSubjectIds?: string[];
+  status?: string;
+  authProvisioned?: boolean;
+  provisionStatus?: string;
+  provisionedAt?: number | any;
+}
+
+export interface Student {
+  id: string;
+  studentId?: string;
+  uid?: string;
+  collegeId: string;
+  departmentId: string;
+  usn: string;
+  rollNumber?: string;
+  name: string;
+  email: string;
+  phone?: string;
+  semester: number;
+  section: string;
+  sectionName?: string;
+  authProvisioned?: boolean;
+  provisionStatus?: string;
+  provisionedAt?: number | any;
+}
+
+export interface Subject {
+  id: string;
+  collegeId: string;
+  departmentId: string;
+  departmentName?: string;
+  code: string;
+  subjectCode?: string;
+  name: string;
+  subjectName?: string;
+  type: 'Theory' | 'Lab' | string;
+  category?: string;
+  status?: string;
+  semester: number;
+  credits: number;
+  weeklyHoursRequired: number;
+  weeklyPeriods?: number;
+  isLab?: boolean;
+  lab?: boolean;
+  labDuration?: number;
+  requiresBatch?: boolean;
+}
+
+export interface ClassAssignment {
+  id: string;
+  assignmentId?: string;
+  collegeId: string;
+  departmentId: string;
+  departmentName?: string;
+  academicYear?: string;
+  subjectId: string;
+  subjectCode?: string;
+  subjectName: string;
+  facultyId: string;
+  teacherUid?: string;
+  teacherName: string;
+  semester: number;
+  section: string;
+  sectionId?: string;
+  sectionName?: string;
+  classroomId?: string;
+  roomName?: string;
+  classType: 'Theory' | 'Lab' | string;
+  batch?: 'ALL' | 'B1' | 'B2' | string;
+  weeklyHours: number;
+  credits?: number;
+}
+
+export interface TimeSlot {
+  slotId: string;
+  dayOfWeek: string;
+  periodNumber: number;
+  startTime: string;
+  endTime: string;
+  breakSlot?: boolean;
+}
+
+export interface ClassSession {
+  sessionId: string;
+  classAssignmentId?: string;
+  collegeId: string;
+  departmentId?: string;
+  subjectId: string;
+  subjectCode?: string;
+  subjectName: string;
+  facultyId: string;
+  teacherUid?: string;
+  facultyName?: string;
+  teacherName: string;
+  facultyDesignation?: string;
+  dayOfWeek: string;
+  date?: string;
+  startTime: string;
+  endTime: string;
+  semester: number;
+  section: string;
+  sectionId?: string;
+  sectionName?: string;
+  classroomId?: string;
+  roomNumber: string;
+  classType: string;
+  isLab?: boolean;
+  lab?: boolean;
+  batch?: string;
+  duration?: number;
+  status?: string;
+  substituteTeacherName?: string;
+}
+
+export interface TimetableSlot {
+  id?: string;
+  slotId?: string;
+  timetableId?: string;
+  collegeId?: string;
+  sectionId?: string;
+  sectionName?: string;
+  dayOfWeek?: string;
+  day?: string;
+  periodIndex?: number;
+  startTime: string;
+  endTime: string;
+  subjectId?: string;
+  subjectCode?: string;
+  subjectName: string;
+  facultyId?: string;
+  teacherUid?: string;
+  facultyName?: string;
+  teacherName: string;
+  classroomId?: string;
+  roomId?: string;
+  roomNumber?: string;
+  roomName?: string;
+  classType?: string;
+  isLab?: boolean;
+  lab?: boolean;
+  published?: boolean;
+  batch?: string;
+  duration?: number;
+}
+
+export interface Timetable {
+  id: string;
+  timetableId?: string;
+  collegeId: string;
+  departmentId: string;
+  semester: number;
+  section: string;
+  academicYear: string;
+  collegeName?: string;
+  collegeAddress?: string;
+  departmentName?: string;
+  classTeacherId?: string;
+  classTeacherName?: string;
+  effectiveStartDate?: string;
+  effectiveEndDate?: string;
+  publishedBy?: string;
+  title?: string;
+  status: string;
+  fitnessScore: number;
+  hardConflictsCount: number;
+  coordinatorName?: string;
+  hodName?: string;
+  principalName?: string;
+  rationale?: string;
+  createdAt?: number;
+  publishedAt?: number;
+  slots: TimetableSlot[];
+}
+
+export interface ConstraintEvaluationReport {
+  constraintNumber: number;
+  constraintName: string;
+  passed: boolean;
+  violationCount: number;
+  affectedEntities: string[];
+  calculatedPenalty: number;
+  explanation: string;
+}
+
+export interface AttendanceRecord {
+  id?: string;
+  recordId?: string;
+  collegeId: string;
+  departmentId?: string;
+  subjectId?: string;
+  subjectName: string;
+  facultyId?: string;
+  teacherUid?: string;
+  teacherName?: string;
+  studentId: string;
+  studentName: string;
+  usn?: string;
+  studentUsn?: string;
+  date: string;
+  slotId?: string;
+  sessionId?: string;
+  section?: string;
+  semester?: number;
+  present: boolean;
+  status: 'PRESENT' | 'ABSENT' | string;
+  timestamp?: number;
+}
+
+export interface LeaveRequest {
+  id: string;
+  leaveId?: string;
+  requestId?: string;
+  collegeId: string;
+  applicantId: string;
+  applicantUid?: string;
+  applicantName: string;
+  applicantRole: string;
+  startDate: string;
+  endDate: string;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
+  substitutedFacultyId?: string;
+  substitutedFacultyName?: string;
+  createdAt?: number;
+}
+
+export interface Exam {
+  id: string;
+  collegeId: string;
+  departmentId?: string;
+  semester: number;
+  examName: string;
+  examType?: string;
+  subjectCode: string;
+  subjectName: string;
+  date: string;
+  examDate?: string;
+  startTime: string;
+  endTime: string;
+  hallNumber: string;
+  roomNumber?: string;
+  subjectId?: string;
+  invigilatorName?: string;
+}
+
+export interface IATimetableItem {
+  id: string;
+  collegeId: string;
+  departmentId: string;
+  semester: number;
+  iaName: string;
+  subjectCode: string;
+  subjectName: string;
+  date: string;
+  timeSlot: string;
+  roomNo: string;
+}
+
+export interface Assignment {
+  id: string;
+  assignmentId?: string;
+  collegeId: string;
+  departmentId?: string;
+  teacherUid?: string;
+  facultyId?: string;
+  teacherName?: string;
+  subjectId?: string;
+  subjectName: string;
+  semesterId?: string;
+  semesterName?: string;
+  sectionId?: string;
+  sectionName?: string;
+  title: string;
+  description: string;
+  startDate?: string;
+  dueDate?: number;
+  dueDateStr: string;
+  maxMarks: number;
+  assignmentType?: string;
+  submissionType?: string;
+  attachmentUrl?: string;
+  status?: string;
+  targetAudience?: string;
+  targetValue?: string;
+  submissionInstructions?: string;
+  allowLateSubmission?: boolean;
+  createdAt?: number;
+}
+
+export interface AssignmentSubmission {
+  id: string;
+  assignmentId: string;
+  studentUid: string;
+  studentName: string;
+  studentUsn?: string;
+  notes?: string;
+  pdfUrl?: string;
+  pdfName?: string;
+  status: 'SUBMITTED' | 'GRADED' | string;
+  marks?: number;
+  feedback?: string;
+  submittedAt: number;
+}
+
+export interface QuizQuestion {
+  questionText: string;
+  options: string[];
+  correctOptionIndex: number;
+}
+
+export interface Quiz {
+  id: string;
+  quizId?: string;
+  collegeId: string;
+  departmentId?: string;
+  subjectId?: string;
+  subjectName: string;
+  title: string;
+  durationMinutes: number;
+  deadline?: string;
+  targetAudience?: string;
+  targetValue?: string;
+  totalMarks?: number;
+  createdBy?: string;
+  questions: QuizQuestion[];
+}
+
+export interface QuizAttempt {
+  id?: string;
+  quizId: string;
+  quizTitle?: string;
+  studentId: string;
+  studentName?: string;
+  score: number;
+  correctCount?: number;
+  totalQuestions?: number;
+  timestamp: number;
+}
+
+export interface ResourceItem {
+  id: string;
+  resourceId?: string;
+  collegeId: string;
+  departmentId?: string;
+  teacherUid?: string;
+  uploadedByFacultyId?: string;
+  subjectId?: string;
+  subjectName: string;
+  semester?: string;
+  section?: string;
+  title: string;
+  description?: string;
+  fileUrl: string;
+  url?: string;
+  resourceType: string;
+  module?: string;
+  fileName?: string;
+  createdAt?: number;
+}
+
+export interface DiscussionPost {
+  id?: string;
+  postId?: string;
+  collegeId: string;
+  authorUid: string;
+  authorName: string;
+  authorRole: string;
+  subjectName?: string;
+  title: string;
+  content: string;
+  createdAt?: number;
+}
+
+export interface NotificationItem {
+  id: string;
+  title: string;
+  message: string;
+  type: string;
+  collegeId: string;
+  departmentId?: string;
+  recipientRole?: string;
+  timestamp: string | number;
+  createdAt?: number;
+}
+
+export interface ReminderItem {
+  id: string;
+  collegeId?: string;
+  userUid: string;
+  title: string;
+  dateTime: string;
+  completed?: boolean;
+}
+
+export interface PlatformUpdate {
+  id: string;
+  title: string;
+  version: string;
+  releaseNotes: string;
+  updateType?: string;
+  audience?: string;
+  timestamp: number | any;
+}
+
+export interface ProfileChangeRequest {
+  id: string;
+  collegeId: string;
+  userUid: string;
+  userName: string;
+  userRole: string;
+  fieldName: string;
+  previousValue: string;
+  requestedValue: string;
+  reason: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
+  adminDecisionNotes?: string;
+  createdAt: number;
+  reviewedAt?: number;
+}
