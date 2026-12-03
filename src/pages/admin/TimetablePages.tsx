@@ -309,6 +309,15 @@ export function ClassAssignmentPage() {
   );
 }
 
+const ALL_WEEK_DAYS = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+] as const;
+
 export function TimetableGeneratorPage() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
@@ -324,7 +333,13 @@ export function TimetableGeneratorPage() {
   const [semester, setSemester] = useState(7);
   const [section, setSection] = useState('A');
   const [academicYear, setAcademicYear] = useState('2026-27');
-  const [includeSaturday, setIncludeSaturday] = useState(false);
+  const [selectedDays, setSelectedDays] = useState<string[]>([
+    'Monday',
+    'Tuesday',
+    'Wednesday',
+    'Thursday',
+    'Friday',
+  ]);
 
   const [result, setResult] = useState<Chromosome | null>(null);
   const [previewTimetable, setPreviewTimetable] = useState<Timetable | null>(null);
@@ -364,7 +379,19 @@ export function TimetableGeneratorPage() {
     (a) => a.semester === semester && normalizeSection(a.section) === normalizeSection(section)
   );
 
+  const toggleDay = (day: string) => {
+    setSelectedDays((prev) =>
+      prev.includes(day)
+        ? prev.filter((d) => d !== day)
+        : ALL_WEEK_DAYS.filter((d) => d === day || prev.includes(d))
+    );
+  };
+
   const handleGenerate = () => {
+    if (selectedDays.length === 0) {
+      setStatusMsg('Please select at least one working day before generating a timetable.');
+      return;
+    }
     if (cohortAssignments.length === 0) {
       setStatusMsg(`No Class Assignments found for Semester ${semester} Section ${section}. Please map subjects first.`);
       return;
@@ -373,8 +400,7 @@ export function TimetableGeneratorPage() {
     setStatusMsg('');
 
     setTimeout(() => {
-      const days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'];
-      if (includeSaturday) days.push('Saturday');
+      const days = ALL_WEEK_DAYS.filter((d) => selectedDays.includes(d));
 
       const ga = new GeneticAlgorithm(50, 100, 0.05);
       const best = ga.run(cohortAssignments, faculty, classrooms, labs, subjects, days, []);
@@ -509,69 +535,116 @@ export function TimetableGeneratorPage() {
         )}
 
         {/* Configuration Bar */}
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 items-end">
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Department</label>
-            <select
-              value={selectedDept}
-              onChange={(e) => setSelectedDept(e.target.value)}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 items-end">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Department</label>
+              <select
+                value={selectedDept}
+                onChange={(e) => setSelectedDept(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                {departments.length === 0 && <option value="DEP_1791378689578">CSE</option>}
+                {departments.map((d) => (
+                  <option key={d.id} value={d.id}>{d.name || d.departmentName}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Semester</label>
+              <select
+                value={semester}
+                onChange={(e) => setSemester(Number(e.target.value))}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
+                  <option key={s} value={s}>{formatSemesterOrdinal(s)}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Section</label>
+              <select
+                value={section}
+                onChange={(e) => setSection(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                {['A', 'B', 'C', 'D'].map((sec) => (
+                  <option key={sec} value={sec}>Section {sec}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Academic Year</label>
+              <input
+                type="text"
+                value={academicYear}
+                onChange={(e) => setAcademicYear(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <button
+              onClick={handleGenerate}
+              disabled={generating}
+              className="py-2.5 px-4 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm"
             >
-              {departments.length === 0 && <option value="DEP_1791378689578">CSE</option>}
-              {departments.map((d) => (
-                <option key={d.id} value={d.id}>{d.name || d.departmentName}</option>
-              ))}
-            </select>
+              <Sparkles size={15} />
+              {generating ? 'Evolving...' : `Generate (${cohortAssignments.length} maps)`}
+            </button>
           </div>
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Semester</label>
-            <select
-              value={semester}
-              onChange={(e) => setSemester(Number(e.target.value))}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-            >
-              {[1, 2, 3, 4, 5, 6, 7, 8].map((s) => (
-                <option key={s} value={s}>{formatSemesterOrdinal(s)}</option>
-              ))}
-            </select>
+
+          {/* All Working Days Selection */}
+          <div className="pt-3 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                  Select Working Days ({selectedDays.length} selected)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDays(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday'])}
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700"
+                >
+                  Mon–Fri (5 Days)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedDays([...ALL_WEEK_DAYS])}
+                  className="px-2 py-0.5 rounded text-[10px] font-semibold bg-campus-50 hover:bg-campus-100 text-campus-800 border border-campus-200"
+                >
+                  All Days (Mon–Sat)
+                </button>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {ALL_WEEK_DAYS.map((day) => {
+                  const checked = selectedDays.includes(day);
+                  return (
+                    <label
+                      key={day}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-semibold cursor-pointer transition-colors ${
+                        checked
+                          ? 'bg-campus-700 text-white border-campus-700 shadow-sm'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => toggleDay(day)}
+                        className="accent-white"
+                      />
+                      <span>{day}</span>
+                      {day === 'Saturday' && (
+                        <span className={`text-[10px] ${checked ? 'text-blue-100' : 'text-slate-400'}`}>
+                          (Half-Day)
+                        </span>
+                      )}
+                    </label>
+                  );
+                })}
+              </div>
+            </div>
           </div>
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Section</label>
-            <select
-              value={section}
-              onChange={(e) => setSection(e.target.value)}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-            >
-              {['A', 'B', 'C', 'D'].map((sec) => (
-                <option key={sec} value={sec}>Section {sec}</option>
-              ))}
-            </select>
-          </div>
-          <div>
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Academic Year</label>
-            <input
-              type="text"
-              value={academicYear}
-              onChange={(e) => setAcademicYear(e.target.value)}
-              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
-          </div>
-          <label className="flex items-center gap-2 text-xs font-semibold pb-2">
-            <input
-              type="checkbox"
-              checked={includeSaturday}
-              onChange={(e) => setIncludeSaturday(e.target.checked)}
-            />
-            Include Sat (Half-Day)
-          </label>
-          <button
-            onClick={handleGenerate}
-            disabled={generating}
-            className="py-2.5 px-4 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-extrabold flex items-center justify-center gap-1.5 shadow-sm"
-          >
-            <Sparkles size={15} />
-            {generating ? 'Evolving...' : `Generate (${cohortAssignments.length} maps)`}
-          </button>
         </div>
 
         {/* Results & XAI Audit */}
@@ -638,7 +711,11 @@ export function TimetableGeneratorPage() {
             </div>
 
             {/* Weekly Timetable Grid */}
-            <TimetableGrid slots={previewTimetable.slots} batchFilter={batchFilter} />
+            <TimetableGrid
+              slots={previewTimetable.slots}
+              batchFilter={batchFilter}
+              visibleDays={ALL_WEEK_DAYS.filter((d) => selectedDays.includes(d))}
+            />
 
             {/* Publish Card */}
             <div className="bg-white p-5 rounded-2xl border border-campus-200 space-y-3">

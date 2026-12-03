@@ -17,13 +17,16 @@ export function TimetableGrid({
   slots,
   batchFilter = 'ALL',
   showCohort = false,
+  visibleDays = WORKING_DAYS,
 }: {
   slots: TimetableSlot[];
   batchFilter?: string;
   showCohort?: boolean;
+  visibleDays?: readonly string[];
 }) {
+  const activeDays = visibleDays && visibleDays.length > 0 ? visibleDays : WORKING_DAYS;
   const dayMap = new Map<string, Map<number, TimetableSlot[]>>();
-  for (const d of WORKING_DAYS) {
+  for (const d of activeDays) {
     dayMap.set(d, new Map<number, TimetableSlot[]>());
   }
 
@@ -34,7 +37,7 @@ export function TimetableGrid({
       if (b && b !== 'ALL' && b !== batchFilter.toUpperCase()) continue;
     }
     const rawDay = (s.day || s.dayOfWeek || 'Monday').trim();
-    const matchedDay = WORKING_DAYS.find(
+    const matchedDay = activeDays.find(
       (d) =>
         d.toLowerCase() === rawDay.toLowerCase() ||
         rawDay.toUpperCase().startsWith(d.slice(0, 3).toUpperCase())
@@ -84,9 +87,9 @@ export function TimetableGrid({
           </tr>
         </thead>
         <tbody>
-          {WORKING_DAYS.map((day, dIdx) => {
+          {activeDays.map((day, dIdx) => {
             const isSat = day === 'Saturday';
-            const pMap = dayMap.get(day)!;
+            const pMap = dayMap.get(day) || new Map<number, TimetableSlot[]>();
 
             const renderCell = (pNum: number) => {
               const cellSlots = pMap.get(pNum) || [];

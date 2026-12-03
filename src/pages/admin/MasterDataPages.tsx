@@ -3,20 +3,26 @@ import {
   BookOpen,
   Cpu,
   Edit2,
+  Eye,
+  EyeOff,
   KeyRound,
   Layers,
+  Mail,
   Plus,
   Search,
   Trash2,
   UserPlus,
+  X,
 } from 'lucide-react';
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
   deleteDocument,
   fetchCollection,
+  getRecordDocId,
   provisionStudentAccount,
   provisionTeacherAccount,
+  ProvisionOptions,
   saveDocument,
 } from '../../services/firestoreService';
 import {
@@ -37,6 +43,200 @@ import {
   normalizeSection,
 } from '../../utils/timeUtils';
 
+interface ProvisionTarget {
+  kind: 'TEACHER' | 'STUDENT';
+  name: string;
+  subtitle: string;
+  email: string;
+  alreadyLinked: boolean;
+  onProvision: (opts: ProvisionOptions) => Promise<string>;
+}
+
+function ProvisionLoginModal({
+  target,
+  onClose,
+  onCompleted,
+}: {
+  target: ProvisionTarget;
+  onClose: () => void;
+  onCompleted: (msg: string) => void;
+}) {
+  const [email, setEmail] = useState(target.email || '');
+  const [mode, setMode] = useState<'EMAIL_LINK' | 'TEMP_PASSWORD'>('TEMP_PASSWORD');
+  const [password, setPassword] = useState('');
+  const [showPass, setShowPass] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [errMsg, setErrMsg] = useState('');
+  const [okMsg, setOkMsg] = useState('');
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrMsg('');
+    setOkMsg('');
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      setErrMsg('Please enter a valid email address.');
+      return;
+    }
+    if (mode === 'TEMP_PASSWORD' && password.trim().length < 6) {
+      setErrMsg('Initial password must be at least 6 characters.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const msg = await target.onProvision({
+        emailOverride: cleanEmail,
+        initialPassword: mode === 'TEMP_PASSWORD' ? password.trim() : undefined,
+      });
+      setOkMsg(msg);
+      onCompleted(msg);
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Provisioning failed. Check Firebase Authentication settings.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <span className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+              {target.kind} PROVISION LOGIN
+            </span>
+            <h3 className="text-base font-extrabold text-slate-900 mt-1">{target.name}</h3>
+            <p className="text-xs text-slate-500">{target.subtitle}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {target.alreadyLinked && (
+          <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] text-emerald-800">
+            This account already shows a linked Firebase profile. You can update the email or dispatch a fresh password-reset link below.
+          </div>
+        )}
+
+        {errMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+            {errMsg}
+          </div>
+        )}
+        {okMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+            {okMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3.5">
+          <div>
+            <label className="block text-[11px] font-bold text-slate-700 mb-1">
+              Login Email Address *
+            </label>
+            <div className="relative">
+              <Mail size={14} className="absolute left-3 top-2.5 text-slate-400" />
+              <input
+                type="email"
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="Enter personal or institutional email"
+                className="w-full pl-8 pr-3 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-campus-600 outline-none"
+                required
+              />
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-bold text-slate-700">Provisioning Method</label>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setMode('TEMP_PASSWORD')}
+                className={`p-2.5 rounded-xl border text-left text-[11px] transition-all ${
+                  mode === 'TEMP_PASSWORD'
+                    ? 'bg-campus-50 border-campus-600 text-campus-900 font-bold'
+                    : 'bg-white border-slate-200 text-slate-600'
+                }`}
+              >
+                Set Initial Password
+                <div className="text-[10px] font-normal opacity-80 mt-0.5">
+                  Immediate Web &amp; Android login
+                </div>
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('EMAIL_LINK')}
+                className={`p-2.5 rounded-xl border text-left text-[11px] transition-all ${
+                  mode === 'EMAIL_LINK'
+                    ? 'bg-campus-50 border-campus-600 text-campus-900 font-bold'
+                    : 'bg-white border-slate-200 text-slate-600'
+                }`}
+              >
+                Send Setup Email Link
+                <div className="text-[10px] font-normal opacity-80 mt-0.5">
+                  Firebase reset link via email
+                </div>
+              </button>
+            </div>
+          </div>
+
+          {mode === 'TEMP_PASSWORD' && (
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Initial Login Password (min 6 chars) *
+              </label>
+              <div className="relative">
+                <input
+                  type={showPass ? 'text' : 'password'}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="e.g. Campus@2026"
+                  className="w-full pl-3 pr-9 py-2 text-xs border border-slate-300 rounded-lg focus:ring-2 focus:ring-campus-600 outline-none"
+                  required
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPass(!showPass)}
+                  className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600"
+                >
+                  {showPass ? <EyeOff size={15} /> : <Eye size={15} />}
+                </button>
+              </div>
+              <p className="text-[10px] text-slate-400 mt-1">
+                Creates the Firebase Auth login without signing out your Admin session. Users can later change password anytime via Forgot Password.
+              </p>
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3.5 py-2 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+            >
+              {okMsg ? 'Done' : 'Cancel'}
+            </button>
+            <button
+              type="submit"
+              disabled={submitting}
+              className="px-4 py-2 rounded-lg bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold disabled:opacity-60 inline-flex items-center gap-1.5"
+            >
+              <KeyRound size={13} />
+              {submitting ? 'Provisioning...' : 'Provision Firebase Login'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
 export function FacultyManagementPage() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
@@ -45,6 +245,7 @@ export function FacultyManagementPage() {
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
   const [editing, setEditing] = useState<Partial<Faculty> | null>(null);
+  const [provisionTarget, setProvisionTarget] = useState<ProvisionTarget | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -59,7 +260,7 @@ export function FacultyManagementPage() {
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editing?.name?.trim() || !editing?.email?.trim()) return;
-    const id = editing.id || `FAC_${Date.now()}`;
+    const id = editing.id ? getRecordDocId(editing as Faculty) || editing.id : `FAC_${Date.now()}`;
     const desig = editing.designation || 'Assistant Professor';
     const maxW = getWorkloadForDesignation(desig);
     const payload: Faculty = {
@@ -88,16 +289,16 @@ export function FacultyManagementPage() {
     load();
   };
 
-  const handleProvision = async (f: Faculty) => {
+  const handleProvision = (f: Faculty) => {
     if (!currentUser) return;
-    setStatusMsg(`Provisioning Firebase Auth for ${f.name}...`);
-    try {
-      const msg = await provisionTeacherAccount(f, currentUser);
-      setStatusMsg(msg);
-      load();
-    } catch (err: any) {
-      setStatusMsg(`Provisioning error: ${err?.message}`);
-    }
+    setProvisionTarget({
+      kind: 'TEACHER',
+      name: f.name || 'Faculty Member',
+      subtitle: `${f.designation || 'Faculty'} • ${f.departmentId || 'CSE'}`,
+      email: f.email || '',
+      alreadyLinked: Boolean((f.uid && !f.uid.startsWith('UID_')) || f.authProvisioned),
+      onProvision: (opts) => provisionTeacherAccount(f, currentUser, opts),
+    });
   };
 
   const filtered = list.filter((f) => {
@@ -239,7 +440,7 @@ export function FacultyManagementPage() {
                         <div className="text-[11px] text-slate-400">{f.specialization || f.expertise || '—'}</div>
                       </td>
                       <td className="p-3">
-                        {f.uid || f.authProvisioned ? (
+                        {(f.uid && !f.uid.startsWith('UID_')) || f.authProvisioned ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             PROVISIONED
                           </span>
@@ -252,10 +453,10 @@ export function FacultyManagementPage() {
                       <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
                           onClick={() => handleProvision(f)}
-                          title="Provision Firebase Login & Send Setup Email"
+                          title="Provision Firebase Login"
                           className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold inline-flex items-center gap-1"
                         >
-                          <KeyRound size={12} /> Provision
+                          <KeyRound size={12} /> Provision Login
                         </button>
                         <button
                           onClick={() => setEditing(f)}
@@ -267,7 +468,7 @@ export function FacultyManagementPage() {
                         <button
                           onClick={async () => {
                             if (confirm(`Delete faculty record ${f.name}? (Firebase Auth user is preserved)`)) {
-                              await deleteDocument(COLLECTIONS.FACULTY, f.id);
+                              await deleteDocument(COLLECTIONS.FACULTY, getRecordDocId(f));
                               load();
                             }
                           }}
@@ -285,6 +486,17 @@ export function FacultyManagementPage() {
           </table>
         </div>
       </div>
+
+      {provisionTarget && (
+        <ProvisionLoginModal
+          target={provisionTarget}
+          onClose={() => setProvisionTarget(null)}
+          onCompleted={(msg) => {
+            setStatusMsg(msg);
+            load();
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }
@@ -299,6 +511,8 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
   const [form, setForm] = useState({ usn: '', name: '', email: '', phone: '', semester: '7', section: 'A' });
+  const [editingStudent, setEditingStudent] = useState<Student | null>(null);
+  const [provisionTarget, setProvisionTarget] = useState<ProvisionTarget | null>(null);
 
   const load = () => {
     setLoading(true);
@@ -334,6 +548,40 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
     setForm({ usn: '', name: '', email: '', phone: '', semester: '7', section: 'A' });
     setStatusMsg(`Student ${s.name} (${usn}) saved to Firestore.`);
     load();
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent) return;
+    const docId = getRecordDocId(editingStudent);
+    const usn = (editingStudent.usn || '').trim().toUpperCase();
+    const sem = extractSemesterNumber(String(editingStudent.semester)) || 7;
+    const sec = normalizeSection(editingStudent.section) || 'A';
+    await saveDocument(COLLECTIONS.STUDENTS, docId, {
+      name: editingStudent.name.trim(),
+      email: (editingStudent.email || '').trim().toLowerCase(),
+      phone: (editingStudent.phone || '').trim(),
+      usn,
+      rollNumber: usn,
+      semester: sem,
+      section: sec,
+      sectionName: sec,
+    });
+    setStatusMsg(`Updated student ${editingStudent.name} (${usn}).`);
+    setEditingStudent(null);
+    load();
+  };
+
+  const handleProvisionStudent = (s: Student) => {
+    if (!currentUser) return;
+    setProvisionTarget({
+      kind: 'STUDENT',
+      name: `${s.name} (${s.usn})`,
+      subtitle: `Semester ${s.semester} • Section ${s.section}`,
+      email: s.email || '',
+      alreadyLinked: Boolean((s.uid && !s.uid.startsWith('UID_')) || s.authProvisioned),
+      onProvision: (opts) => provisionStudentAccount(s, currentUser, opts),
+    });
   };
 
   const filtered = students.filter((s) => {
@@ -447,6 +695,65 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
           </select>
         </div>
 
+        {editingStudent && !teacherMode && (
+          <form onSubmit={handleSaveEdit} className="bg-white p-5 rounded-2xl border border-campus-200 shadow-sm grid grid-cols-1 sm:grid-cols-6 gap-2.5">
+            <h3 className="sm:col-span-6 text-sm font-bold text-slate-900">
+              Edit Student — {editingStudent.usn}
+            </h3>
+            <input
+              type="text"
+              value={editingStudent.name || ''}
+              onChange={(e) => setEditingStudent({ ...editingStudent, name: e.target.value })}
+              placeholder="Student Name *"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg sm:col-span-2"
+              required
+            />
+            <input
+              type="email"
+              value={editingStudent.email || ''}
+              onChange={(e) => setEditingStudent({ ...editingStudent, email: e.target.value })}
+              placeholder="Email ID *"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg sm:col-span-2"
+              required
+            />
+            <input
+              type="tel"
+              value={editingStudent.phone || ''}
+              onChange={(e) => setEditingStudent({ ...editingStudent, phone: e.target.value })}
+              placeholder="Phone"
+              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+            />
+            <div className="flex gap-2">
+              <input
+                type="number"
+                min={1}
+                max={8}
+                value={editingStudent.semester}
+                onChange={(e) => setEditingStudent({ ...editingStudent, semester: Number(e.target.value) || 7 })}
+                className="w-1/2 px-2 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+              <input
+                type="text"
+                value={editingStudent.section || ''}
+                onChange={(e) => setEditingStudent({ ...editingStudent, section: e.target.value })}
+                className="w-1/2 px-2 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+            <div className="sm:col-span-6 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold"
+              >
+                Cancel
+              </button>
+              <button type="submit" className="px-4 py-1.5 rounded-lg bg-campus-700 text-white text-xs font-bold">
+                Save Changes
+              </button>
+            </div>
+          </form>
+        )}
+
         <div className="bg-white rounded-2xl border border-slate-200 overflow-x-auto">
           <table className="w-full text-xs text-left">
             <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px]">
@@ -455,21 +762,22 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                 <th className="p-3">Student Name</th>
                 <th className="p-3">Email & Phone</th>
                 <th className="p-3">Cohort</th>
+                {!teacherMode && <th className="p-3">Auth Status</th>}
                 {!teacherMode && <th className="p-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
-                <tr><td colSpan={5} className="p-6 text-center text-slate-500">Loading students...</td></tr>
+                <tr><td colSpan={teacherMode ? 4 : 6} className="p-6 text-center text-slate-500">Loading students...</td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td colSpan={5} className="p-6 text-center text-slate-500">No matching students found.</td></tr>
+                <tr><td colSpan={teacherMode ? 4 : 6} className="p-6 text-center text-slate-500">No matching students found.</td></tr>
               ) : (
                 filtered.map((s) => (
-                  <tr key={s.id} className="hover:bg-slate-50">
+                  <tr key={getRecordDocId(s)} className="hover:bg-slate-50">
                     <td className="p-3 font-mono font-bold text-campus-800">{s.usn}</td>
                     <td className="p-3 font-semibold text-slate-900">{s.name}</td>
                     <td className="p-3 text-slate-600">
-                      <div>{s.email}</div>
+                      <div>{s.email || '—'}</div>
                       <div className="text-[11px] text-slate-400">{s.phone || '—'}</div>
                     </td>
                     <td className="p-3">
@@ -478,30 +786,43 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                       </span>
                     </td>
                     {!teacherMode && (
+                      <td className="p-3">
+                        {(s.uid && !s.uid.startsWith('UID_')) || s.authProvisioned ? (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            PROVISIONED
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">
+                            NOT LINKED
+                          </span>
+                        )}
+                      </td>
+                    )}
+                    {!teacherMode && (
                       <td className="p-3 text-right space-x-1.5 whitespace-nowrap">
                         <button
-                          onClick={async () => {
-                            if (!currentUser) return;
-                            try {
-                              const msg = await provisionStudentAccount(s, currentUser);
-                              setStatusMsg(msg);
-                              load();
-                            } catch (err: any) {
-                              setStatusMsg(err?.message || 'Provision failed');
-                            }
-                          }}
-                          className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold"
+                          onClick={() => handleProvisionStudent(s)}
+                          title="Provision Firebase Login"
+                          className="px-2.5 py-1 rounded-lg bg-indigo-50 text-indigo-700 hover:bg-indigo-100 font-semibold inline-flex items-center gap-1"
                         >
-                          Provision Auth
+                          <KeyRound size={12} /> Provision Login
+                        </button>
+                        <button
+                          onClick={() => setEditingStudent(s)}
+                          className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 inline-flex"
+                          title="Edit"
+                        >
+                          <Edit2 size={14} />
                         </button>
                         <button
                           onClick={async () => {
                             if (confirm(`Remove student ${s.name}? (Firebase Auth account preserved)`)) {
-                              await deleteDocument(COLLECTIONS.STUDENTS, s.id);
+                              await deleteDocument(COLLECTIONS.STUDENTS, getRecordDocId(s));
                               load();
                             }
                           }}
                           className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 inline-flex"
+                          title="Delete"
                         >
                           <Trash2 size={14} />
                         </button>
@@ -514,6 +835,17 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
           </table>
         </div>
       </div>
+
+      {provisionTarget && (
+        <ProvisionLoginModal
+          target={provisionTarget}
+          onClose={() => setProvisionTarget(null)}
+          onCompleted={(msg) => {
+            setStatusMsg(msg);
+            load();
+          }}
+        />
+      )}
     </DashboardLayout>
   );
 }
