@@ -16,10 +16,15 @@ import {
   College,
   CollegePayment,
   CollegeRegistration,
+  FeedbackCategory,
+  FeedbackRequest,
+  FeedbackResponse,
+  FeedbackStatus,
   NotificationItem,
   OwnerAuditLog,
   PaymentSettings,
   PlatformUpdate,
+  ProfileChangeRequest,
   SubscriptionPlan,
   SubscriptionRecord,
   User,
@@ -30,6 +35,14 @@ import { fetchAllCollection, getRecordDocId, saveDocument } from './firestoreSer
 export const OFFICIAL_UPI_ID = '6363351710@ybl';
 export const OFFICIAL_CONTACT_PHONE = '6363351710';
 export const DEFAULT_QR_ASSET_PATH = '/assets/official_payment_qr.jpg';
+
+export function normalizeRole(role?: string | null): string {
+  const r = (role || '').trim().toUpperCase();
+  if (r === 'ADMIN' || r === 'HOD') return 'COLLEGE_ADMIN';
+  if (r === 'FACULTY') return 'TEACHER';
+  if (r === 'OWNER') return 'OFFICIAL_OWNER';
+  return r;
+}
 
 export function parseTimestampMs(raw: any): number {
   if (!raw) return 0;
@@ -246,7 +259,13 @@ export function doesNotificationMatchUser(item: NotificationItem, user: User): b
   const userCollegeId = (user.collegeId || '').trim();
   const userEmail = (user.email || '').trim().toLowerCase();
 
-  // Owners see all announcements/notifications in audit/feed
+  // Direct targetUserUid privacy guard (profile request decisions, feedback status alerts)
+  const targetUid = ((item as any).targetUserUid || '').trim();
+  if (targetUid) {
+    return targetUid === user.uid;
+  }
+
+  // Owners see all platform announcements/notifications in audit/feed
   if (userRole === 'OFFICIAL_OWNER') return true;
 
   // Custom email targeting check
@@ -845,4 +864,444 @@ export async function getLatestCollegeRegistrationForEmail(
     .map((d) => d.data() as CollegeRegistration)
     .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
   return sorted[0];
+}
+
+// =====================================================================
+// PART 4-8: PROFILE CHANGE REQUESTS (ROUTING, VALIDATION & AUTO-APPLY)
+// =====================================================================
+
+export function getProfileApproverTargetForRole(role?: string): 'COLLEGE_ADMIN' | 'OFFICIAL_OWNER' {
+  const r = normalizeRole(role);
+  if (r === 'COLLEGE_ADMIN') return 'OFFICIAL_OWNER';
+  return 'COLLEGE_ADMIN';
+}
+
+export async function submitProfileChangeRequest(
+  user: User,
+  payload: {
+    fieldKey: 'NAME' | 'PHONE' | 'SEMESTER' | 'SECTION';
+    fieldName: string;
+    previousValue: string;
+    requestedValue: string;
+    reason?: string;
+  }
+): Promise<ProfileChangeRequest> {
+  const cleanNewVal = payload.requestedValue.trim();
+  if (!cleanNewVal) throw new Error('Please enter or select the new value you want to update.');
+  if (cleanNewVal === (payload.previousValue || '').trim()) {
+    throw new Error('Requested new value matches your current profile value.');
+  }
+  if (payload.fieldKey === 'PHONE') {
+    const digits = cleanNewVal.replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      throw new Error('Enter a valid phone number (10-15 digits).');
+    }
+  }
+
+  const now = Date.now();
+  const id = `PCR_${now}_${Math.floor(Math.random() * 900 + 100)}`;
+  const approverTarget = getProfileApproverTargetForRole(user.role);
+  const collegeId = user.collegeId || 'COLLEGE_1789406176044';
+  const collegeName = user.collegeName || collegeId;
+
+  const docData: ProfileChangeRequest = {
+    id,
+    collegeId,
+    collegeName,
+    userUid: user.uid,
+    userName: user.name || 'User',
+    userEmail: user.email || '',
+    userRole: normalizeRole(user.role),
+    approverTarget,
+    fieldKey: payload.fieldKey,
+    fieldName: payload.fieldName,
+    previousValue: payload.previousValue || 'Not set',
+    requestedValue: cleanNewVal,
+    reason: (payload.reason || '').trim(),
+    status: 'PENDING',
+    createdAt: now,
+  };
+
+  await setDoc(doc(db, COLLECTIONS.PROFILE_CHANGE_REQUESTS, id), docData);
+
+  // Dispatch targeted alert to Admin OR Owner (never send Student/Teacher requests to Owner)
+  const notifId = `NOTIF_PCR_${now}`;
+  await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: approverTarget === 'OFFICIAL_OWNER' ? 'ALL' : collegeId,
+    targetCollegeIds: [collegeId],
+    title: `Profile Change Request: ${user.name}`,
+    message: `${user.name} (${normalizeRole(user.role)}) requested updating ${payload.fieldName} to "${cleanNewVal}".`,
+    type: 'PROFILE_REQUEST',
+    category: 'IMPORTANT',
+    recipientRole: approverTarget,
+    targetRoles: [approverTarget],
+    senderName: user.name || 'User',
+    senderRole: normalizeRole(user.role),
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  return docData;
+}
+
+export async function fetchProfileChangeRequestsForAdmin(collegeId: string): Promise<ProfileChangeRequest[]> {
+  const all = await fetchAllCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS);
+  return all
+    .filter((r) => {
+      if (r.collegeId !== collegeId) return false;
+      const role = normalizeRole(r.userRole);
+      const target = (r.approverTarget || '').toUpperCase();
+      // Never show College Admin requests to College Admin; those belong solely to Official Owner
+      if (role === 'COLLEGE_ADMIN' || target === 'OFFICIAL_OWNER') return false;
+      return true;
+    })
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function fetchProfileChangeRequestsForOwner(): Promise<ProfileChangeRequest[]> {
+  const all = await fetchAllCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS);
+  return all
+    .filter((r) => {
+      const role = normalizeRole(r.userRole);
+      const target = (r.approverTarget || '').toUpperCase();
+      // Never show Student or Teacher requests to Official Owner
+      return role === 'COLLEGE_ADMIN' || target === 'OFFICIAL_OWNER';
+    })
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+async function applyUserUpdatesAcrossCollections(
+  req: ProfileChangeRequest,
+  userUpdates: Record<string, any>,
+  facultyUpdates: Record<string, any>,
+  studentUpdates: Record<string, any>,
+  collegeUpdates: Record<string, any>
+) {
+  const cleanEmail = (req.userEmail || '').trim().toLowerCase();
+  const role = normalizeRole(req.userRole);
+
+  // 1. Update users/{uid} (and any duplicate user doc matched by email)
+  if (req.userUid) {
+    await setDoc(doc(db, COLLECTIONS.USERS, req.userUid), userUpdates, { merge: true });
+  }
+  if (cleanEmail) {
+    const emailMatches = await getDocs(query(collection(db, COLLECTIONS.USERS), where('email', '==', cleanEmail)));
+    for (const d of emailMatches.docs) {
+      await setDoc(d.ref, userUpdates, { merge: true });
+    }
+  }
+
+  // 2. Propagate to Faculty collection for Teachers
+  if (role === 'TEACHER' && Object.keys(facultyUpdates).length > 0) {
+    const facSnap = await getDocs(
+      query(collection(db, COLLECTIONS.FACULTY), where('collegeId', '==', req.collegeId))
+    );
+    for (const d of facSnap.docs) {
+      const data = d.data();
+      const sameUid = data.uid && data.uid === req.userUid;
+      const sameEmail = cleanEmail && (data.email || '').trim().toLowerCase() === cleanEmail;
+      if (sameUid || sameEmail) {
+        await setDoc(d.ref, facultyUpdates, { merge: true });
+      }
+    }
+  }
+
+  // 3. Propagate to Students collection for Students
+  if (role === 'STUDENT' && Object.keys(studentUpdates).length > 0) {
+    const stuSnap = await getDocs(
+      query(collection(db, COLLECTIONS.STUDENTS), where('collegeId', '==', req.collegeId))
+    );
+    for (const d of stuSnap.docs) {
+      const data = d.data();
+      const sameUid = data.uid && data.uid === req.userUid;
+      const sameEmail = cleanEmail && (data.email || '').trim().toLowerCase() === cleanEmail;
+      if (sameUid || sameEmail) {
+        await setDoc(d.ref, studentUpdates, { merge: true });
+      }
+    }
+  }
+
+  // 4. Propagate to College record if College Admin name or phone updated
+  if (role === 'COLLEGE_ADMIN' && req.collegeId && Object.keys(collegeUpdates).length > 0) {
+    const colRef = doc(db, COLLECTIONS.COLLEGES, req.collegeId);
+    const colSnap = await getDoc(colRef);
+    if (colSnap.exists()) {
+      await setDoc(colRef, collegeUpdates, { merge: true });
+    }
+  }
+}
+
+export async function reviewProfileChangeRequest(params: {
+  request: ProfileChangeRequest;
+  decision: 'APPROVED' | 'REJECTED';
+  reviewer: User;
+  rejectionReason?: string;
+}): Promise<void> {
+  const { request: req, decision, reviewer, rejectionReason } = params;
+  const reviewerRole = normalizeRole(reviewer.role);
+  const reqRole = normalizeRole(req.userRole);
+
+  // Strict authorization boundary check
+  if (reqRole === 'COLLEGE_ADMIN' && reviewerRole !== 'OFFICIAL_OWNER') {
+    throw new Error('Only the Official Owner can approve or reject College Admin profile requests.');
+  }
+  if (reqRole !== 'COLLEGE_ADMIN' && reviewerRole !== 'COLLEGE_ADMIN') {
+    throw new Error('Only the college administrator of the user’s institution can review Student/Teacher requests.');
+  }
+  if (reviewerRole === 'COLLEGE_ADMIN' && reviewer.collegeId && req.collegeId !== reviewer.collegeId) {
+    throw new Error('Cross-college profile modification is prohibited.');
+  }
+
+  const now = Date.now();
+  const fieldKey = (req.fieldKey || '').toUpperCase();
+  const fNameLower = (req.fieldName || '').toLowerCase();
+
+  if (decision === 'APPROVED') {
+    const userUpdates: Record<string, any> = { updatedAt: now };
+    const facultyUpdates: Record<string, any> = {};
+    const studentUpdates: Record<string, any> = {};
+    const collegeUpdates: Record<string, any> = {};
+
+    if (fieldKey === 'NAME' || fNameLower.includes('name')) {
+      userUpdates.name = req.requestedValue;
+      facultyUpdates.name = req.requestedValue;
+      studentUpdates.name = req.requestedValue;
+      collegeUpdates.adminName = req.requestedValue;
+    } else if (fieldKey === 'PHONE' || fNameLower.includes('phone')) {
+      userUpdates.phone = req.requestedValue;
+      facultyUpdates.phone = req.requestedValue;
+      studentUpdates.phone = req.requestedValue;
+      collegeUpdates.contactPhone = req.requestedValue;
+    } else if (fieldKey === 'SEMESTER' || fNameLower.includes('semester')) {
+      const digits = req.requestedValue.replace(/[^0-9]/g, '');
+      const semNum = digits ? Number(digits) : 1;
+      userUpdates.semester = String(semNum);
+      studentUpdates.semester = semNum;
+    } else if (fieldKey === 'SECTION' || fNameLower.includes('section')) {
+      const cleanSec = req.requestedValue.replace(/^section\s*/i, '').trim().toUpperCase();
+      userUpdates.sectionId = cleanSec;
+      studentUpdates.section = cleanSec;
+      studentUpdates.sectionName = cleanSec;
+    } else if (fNameLower.includes('photo')) {
+      userUpdates.photoUrl = req.requestedValue;
+    }
+
+    await applyUserUpdatesAcrossCollections(
+      req,
+      userUpdates,
+      facultyUpdates,
+      studentUpdates,
+      collegeUpdates
+    );
+  }
+
+  const reqUpdates: Record<string, any> = {
+    status: decision,
+    reviewedByUid: reviewer.uid,
+    reviewedByName: reviewer.name || reviewerRole,
+    reviewedAt: now,
+  };
+  if (decision === 'REJECTED') {
+    reqUpdates.rejectionReason = (rejectionReason || 'Request declined by reviewer.').trim();
+    reqUpdates.adminDecisionNotes = reqUpdates.rejectionReason;
+  }
+
+  await setDoc(doc(db, COLLECTIONS.PROFILE_CHANGE_REQUESTS, req.id), reqUpdates, { merge: true });
+
+  // Dispatch targeted notification to the original requester
+  const notifId = `NOTIF_PCR_RES_${now}`;
+  const notifTitle =
+    decision === 'APPROVED'
+      ? `Profile Update Approved (${req.fieldName})`
+      : `Profile Update Rejected (${req.fieldName})`;
+  const notifMsg =
+    decision === 'APPROVED'
+      ? `Your request to update ${req.fieldName} to "${req.requestedValue}" was approved and applied to your profile.`
+      : `Your request to update ${req.fieldName} was rejected. Reason: ${reqUpdates.rejectionReason}`;
+
+  await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: req.collegeId || 'ALL',
+    targetCollegeIds: req.collegeId ? [req.collegeId] : ['ALL'],
+    title: notifTitle,
+    message: notifMsg,
+    type: decision === 'APPROVED' ? 'GENERAL' : 'IMPORTANT',
+    category: decision === 'APPROVED' ? 'GENERAL' : 'IMPORTANT',
+    recipientRole: reqRole,
+    targetRoles: [reqRole],
+    customUserEmails: req.userEmail ? [req.userEmail.trim().toLowerCase()] : [],
+    targetUserUid: req.userUid,
+    senderRole: reviewerRole,
+    senderName: reviewer.name || reviewerRole,
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  if (reviewerRole === 'OFFICIAL_OWNER') {
+    await logOwnerAudit({
+      action: decision === 'APPROVED' ? 'APPROVE_ADMIN_PROFILE_REQUEST' : 'REJECT_ADMIN_PROFILE_REQUEST',
+      actorUid: reviewer.uid,
+      actorEmail: reviewer.email,
+      targetType: COLLECTIONS.PROFILE_CHANGE_REQUESTS,
+      targetId: req.id,
+      targetLabel: req.userEmail || req.userName,
+      details: `${decision} ${req.fieldName}: "${req.previousValue}" -> "${req.requestedValue}"`,
+    });
+  }
+}
+
+// =====================================================================
+// PART 10-11: FEEDBACK & SUPPORT MODULE
+// =====================================================================
+
+export async function submitFeedbackRequest(
+  user: User,
+  payload: {
+    category: FeedbackCategory;
+    subject: string;
+    description: string;
+    priority: 'LOW' | 'MEDIUM' | 'HIGH';
+    attachmentDataUrl?: string;
+  }
+): Promise<FeedbackRequest> {
+  const now = Date.now();
+  const id = `FB_${now}_${Math.floor(Math.random() * 900 + 100)}`;
+  const normRole = normalizeRole(user.role);
+  const approverTarget = normRole === 'COLLEGE_ADMIN' ? 'OFFICIAL_OWNER' : 'COLLEGE_ADMIN';
+  const collegeId = user.collegeId || 'COLLEGE_1789406176044';
+
+  const fb: FeedbackRequest = {
+    id,
+    userUid: user.uid,
+    userName: user.name || 'User',
+    userEmail: (user.email || '').trim().toLowerCase(),
+    userRole: normRole,
+    collegeId,
+    collegeName: user.collegeName || collegeId,
+    approverTarget,
+    category: payload.category,
+    subject: payload.subject.trim(),
+    description: payload.description.trim(),
+    priority: payload.priority,
+    attachmentDataUrl: payload.attachmentDataUrl || undefined,
+    status: 'SUBMITTED',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  // Strip undefined properties before writing
+  const cleanDoc = JSON.parse(JSON.stringify(fb));
+  await setDoc(doc(db, COLLECTIONS.FEEDBACK_REQUESTS, id), cleanDoc);
+
+  // Notify College Admin (for Student/Teacher) or Official Owner (for College Admin)
+  const notifId = `NOTIF_FB_${now}`;
+  await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: approverTarget === 'OFFICIAL_OWNER' ? 'ALL' : collegeId,
+    targetCollegeIds: [collegeId],
+    title: `New ${payload.priority} Priority Feedback: ${fb.subject}`,
+    message: `${fb.userName} (${normRole}) submitted "${fb.subject}" (${payload.category}).`,
+    type: payload.priority === 'HIGH' ? 'IMPORTANT' : 'GENERAL',
+    category: payload.priority === 'HIGH' ? 'IMPORTANT' : 'GENERAL',
+    recipientRole: approverTarget,
+    targetRoles: [approverTarget],
+    senderRole: normRole,
+    senderName: fb.userName,
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  return fb;
+}
+
+export async function fetchUserFeedbackHistory(userUid: string): Promise<FeedbackRequest[]> {
+  const snap = await getDocs(
+    query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('userUid', '==', userUid))
+  );
+  return snap.docs
+    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function fetchFeedbackForCollegeAdmin(collegeId: string): Promise<FeedbackRequest[]> {
+  const snap = await getDocs(
+    query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('collegeId', '==', collegeId))
+  );
+  return snap.docs
+    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .filter((f) => normalizeRole(f.userRole) !== 'COLLEGE_ADMIN' && f.approverTarget !== 'OFFICIAL_OWNER')
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function fetchFeedbackForOwner(): Promise<FeedbackRequest[]> {
+  const snap = await getDocs(
+    query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('approverTarget', '==', 'OFFICIAL_OWNER'))
+  );
+  return snap.docs
+    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function updateFeedbackStatus(params: {
+  feedback: FeedbackRequest;
+  status: FeedbackStatus;
+  responseText: string;
+  reviewer: User;
+}): Promise<void> {
+  const { feedback, status, responseText, reviewer } = params;
+  const reviewerRole = normalizeRole(reviewer.role);
+  if (reviewerRole === 'COLLEGE_ADMIN' && reviewer.collegeId && feedback.collegeId !== reviewer.collegeId) {
+    throw new Error('Cannot manage feedback outside your own college.');
+  }
+  const now = Date.now();
+  const cleanResp = responseText.trim();
+
+  await setDoc(
+    doc(db, COLLECTIONS.FEEDBACK_REQUESTS, feedback.id),
+    {
+      status,
+      adminResponse: cleanResp || feedback.adminResponse || '',
+      rejectionReason: status === 'REJECTED' ? cleanResp || 'Declined by administrator.' : '',
+      reviewedByUid: reviewer.uid,
+      reviewedByName: reviewer.name || reviewerRole,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  if (cleanResp) {
+    const respId = `FBR_${now}_${Math.floor(Math.random() * 900 + 100)}`;
+    const respDoc: FeedbackResponse = {
+      id: respId,
+      feedbackId: feedback.id,
+      collegeId: feedback.collegeId,
+      responderUid: reviewer.uid,
+      responderName: reviewer.name || reviewerRole,
+      responderRole: reviewerRole,
+      status,
+      message: cleanResp,
+      createdAt: now,
+    };
+    await setDoc(doc(db, COLLECTIONS.FEEDBACK_RESPONSES, respId), respDoc);
+  }
+
+  const notifId = `NOTIF_FB_UPD_${now}`;
+  await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: feedback.collegeId || 'ALL',
+    targetCollegeIds: [feedback.collegeId],
+    title: `Feedback Status Updated: ${feedback.subject}`,
+    message: `Status changed to ${status}.${cleanResp ? ` Response: ${cleanResp}` : ''}`,
+    type: 'IMPORTANT',
+    category: 'IMPORTANT',
+    recipientRole: normalizeRole(feedback.userRole),
+    targetRoles: [normalizeRole(feedback.userRole)],
+    customUserEmails: feedback.userEmail ? [feedback.userEmail.trim().toLowerCase()] : [],
+    targetUserUid: feedback.userUid,
+    senderRole: reviewerRole,
+    senderName: reviewer.name || reviewerRole,
+    timestamp: String(now),
+    createdAt: now,
+  });
 }

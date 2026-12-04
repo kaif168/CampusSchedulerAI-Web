@@ -22,6 +22,7 @@ import {
   HydratedNotification,
   markAllNotificationsRead,
   markNotificationRead,
+  submitProfileChangeRequest,
 } from '../../services/platformService';
 import {
   AttendanceRecord,
@@ -31,6 +32,8 @@ import {
   LeaveRequest,
   ProfileChangeRequest,
   ReminderItem,
+  Section,
+  Semester,
   Student,
 } from '../../types/models';
 import { DashboardLayout } from '../../components/Layout';
@@ -461,62 +464,128 @@ export function DiscussionForumPage() {
 export function SettingsAndProfilePage() {
   const { currentUser, sendResetEmail } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const userRole = (currentUser?.role || 'STUDENT').toUpperCase();
+  const isStudent = userRole === 'STUDENT';
+  const isAdmin = userRole === 'COLLEGE_ADMIN' || userRole === 'ADMIN' || userRole === 'HOD';
+
   const [requests, setRequests] = useState<ProfileChangeRequest[]>([]);
-  const [fieldName, setFieldName] = useState('Display Name');
-  const [requestedValue, setRequestedValue] = useState('');
+  const [semestersList, setSemestersList] = useState<Semester[]>([]);
+  const [sectionsList, setSectionsList] = useState<Section[]>([]);
+  const [fieldKey, setFieldKey] = useState<'NAME' | 'PHONE' | 'SEMESTER' | 'SECTION'>('NAME');
+  const [newName, setNewName] = useState('');
+  const [newPhone, setNewPhone] = useState('');
+  const [newSemester, setNewSemester] = useState('');
+  const [newSection, setNewSection] = useState('');
   const [reason, setReason] = useState('');
   const [msg, setMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const load = () => {
-    fetchCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS, collegeId).then((l) =>
-      setRequests(l.filter((r) => r.userUid === currentUser?.uid))
+  const load = async () => {
+    const [pcr, sems, secs] = await Promise.all([
+      fetchCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS, collegeId),
+      fetchCollection<Semester>(COLLECTIONS.SEMESTERS, collegeId),
+      fetchCollection<Section>(COLLECTIONS.SECTIONS, collegeId),
+    ]);
+    setRequests(
+      pcr
+        .filter((r) => r.userUid === currentUser?.uid)
+        .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0))
     );
+    setSemestersList(sems);
+    setSectionsList(secs);
   };
+
   useEffect(() => {
     load();
   }, [collegeId, currentUser?.uid]);
 
+  const studentDeptId = (currentUser?.departmentId || '').trim();
+  const currentSemNum = Number(String(currentUser?.semester || '').replace(/[^0-9]/g, '')) || 0;
+
+  const validSemesters = Array.from(
+    new Set(
+      [
+        ...semestersList
+          .filter((s) => !studentDeptId || !s.departmentId || s.departmentId === studentDeptId)
+          .map((s) => s.semesterNumber),
+        1, 2, 3, 4, 5, 6, 7, 8,
+      ].filter((n) => n >= 1 && n <= 8)
+    )
+  ).sort((a, b) => a - b);
+
+  const validSections = sectionsList.filter((sec) => {
+    if (studentDeptId && sec.departmentId && sec.departmentId !== studentDeptId) return false;
+    const sSem = sec.semester || sec.semesterNumber || 0;
+    if (currentSemNum > 0 && sSem > 0 && sSem !== currentSemNum) return false;
+    return true;
+  });
+
+  const fieldMeta: Record<'NAME' | 'PHONE' | 'SEMESTER' | 'SECTION', { label: string; prev: string; val: string }> = {
+    NAME: { label: 'Display Name', prev: currentUser?.name || 'Not set', val: newName },
+    PHONE: { label: 'Phone Number', prev: currentUser?.phone || 'Not set', val: newPhone },
+    SEMESTER: {
+      label: 'Progression / Semester',
+      prev: currentUser?.semester ? `Semester ${currentUser.semester}` : 'Not set',
+      val: newSemester ? `Semester ${newSemester}` : '',
+    },
+    SECTION: {
+      label: 'Section',
+      prev: currentUser?.sectionId || 'Not set',
+      val: newSection,
+    },
+  };
+
   const submitChangeRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
-    const id = `PCR_${Date.now()}`;
-    await saveDocument(COLLECTIONS.PROFILE_CHANGE_REQUESTS, id, {
-      id,
-      collegeId,
-      userUid: currentUser.uid,
-      userName: currentUser.name,
-      userRole: currentUser.role,
-      fieldName,
-      previousValue:
-        fieldName === 'Display Name'
-          ? currentUser.name
-          : fieldName === 'Contact Phone Number'
-          ? currentUser.phone || 'N/A'
-          : `${currentUser.semester || ''} ${currentUser.sectionId || ''}`,
-      requestedValue: requestedValue.trim(),
-      reason: reason.trim(),
-      status: 'PENDING',
-      createdAt: Date.now(),
-    });
-    setRequestedValue('');
-    setReason('');
-    setMsg('Profile change request submitted for Admin approval.');
-    load();
+    setErrMsg('');
+    setMsg('');
+    const meta = fieldMeta[fieldKey];
+    setSubmitting(true);
+    try {
+      await submitProfileChangeRequest(currentUser, {
+        fieldKey,
+        fieldName: meta.label,
+        previousValue: meta.prev,
+        requestedValue: meta.val,
+        reason,
+      });
+      setNewName('');
+      setNewPhone('');
+      setNewSemester('');
+      setNewSection('');
+      setReason('');
+      setMsg(
+        isAdmin
+          ? 'Profile change request sent to the Official Owner for approval.'
+          : 'Profile change request sent to your College Administrator for approval.'
+      );
+      await load();
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Unable to submit request.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
-    <DashboardLayout title="Profile, Requests & Settings" subtitle="Manage your account security and profile change requests">
+    <DashboardLayout title="Profile, Requests & Settings" subtitle="Manage your account security and field-specific profile change requests">
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Settings size={16} className="text-campus-700" /> Authenticated Account Identity
           </h3>
           <div className="text-xs space-y-1.5 text-slate-700 bg-slate-50 p-4 rounded-xl border border-slate-200">
             <p><strong>Name:</strong> {currentUser?.name}</p>
             <p><strong>Email:</strong> {currentUser?.email}</p>
+            <p><strong>Phone:</strong> {currentUser?.phone || 'Not set'}</p>
             <p><strong>Firebase UID:</strong> <code className="bg-white px-1 rounded">{currentUser?.uid}</code></p>
             <p><strong>Role:</strong> {currentUser?.role}</p>
             <p><strong>College:</strong> {currentUser?.collegeName} ({currentUser?.collegeId})</p>
+            {isStudent && (
+              <p><strong>Academic Placement:</strong> Semester {currentUser?.semester || '—'} • Section {currentUser?.sectionId || '—'}</p>
+            )}
             {currentUser?.usn && <p><strong>USN:</strong> {currentUser.usn}</p>}
             {currentUser?.designation && <p><strong>Designation:</strong> {currentUser.designation}</p>}
           </div>
@@ -532,29 +601,169 @@ export function SettingsAndProfilePage() {
             Send Password Reset Link
           </button>
           {msg && <p className="text-xs text-emerald-700 font-semibold">{msg}</p>}
+          {errMsg && <p className="text-xs text-red-700 font-semibold">{errMsg}</p>}
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <UserCheck size={16} className="text-campus-700" /> Request Profile / Academic Update
-          </h3>
-          <form onSubmit={submitChangeRequest} className="space-y-2.5">
-            <select value={fieldName} onChange={(e) => setFieldName(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white">
-              <option value="Display Name">Display Name</option>
-              <option value="Contact Phone Number">Contact Phone Number</option>
-              <option value="Academic Progression (Semester & Section)">Academic Progression (Semester & Section)</option>
-              <option value="Profile Photo Link">Profile Photo Link</option>
-            </select>
-            <input type="text" placeholder="Requested New Value *" value={requestedValue} onChange={(e) => setRequestedValue(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
-            <input type="text" placeholder="Reason for change *" value={reason} onChange={(e) => setReason(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
-            <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">Submit Change Request</button>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <UserCheck size={16} className="text-campus-700" /> Request Profile Change
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              {isAdmin
+                ? 'College Admin requests are routed securely to the Official Owner.'
+                : 'Requests are routed directly to your College Administrator.'}
+            </p>
+          </div>
+
+          <form onSubmit={submitChangeRequest} className="space-y-3">
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                What information would you like to update?
+              </label>
+              <select
+                value={fieldKey}
+                onChange={(e) => setFieldKey(e.target.value as any)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="NAME">Display Name</option>
+                <option value="PHONE">Phone Number</option>
+                {isStudent && <option value="SEMESTER">Progression / Semester</option>}
+                {isStudent && <option value="SECTION">Section</option>}
+              </select>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600">
+              Current {fieldMeta[fieldKey].label}: <strong className="text-slate-900">{fieldMeta[fieldKey].prev}</strong>
+            </div>
+
+            {fieldKey === 'NAME' && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Enter your new name *</label>
+                <input
+                  type="text"
+                  placeholder="Enter your new full name"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+            )}
+
+            {fieldKey === 'PHONE' && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Enter your new phone number *</label>
+                <input
+                  type="tel"
+                  placeholder="Enter 10-digit mobile number"
+                  value={newPhone}
+                  onChange={(e) => setNewPhone(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  required
+                />
+              </div>
+            )}
+
+            {fieldKey === 'SEMESTER' && isStudent && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">Select your requested semester *</label>
+                <select
+                  value={newSemester}
+                  onChange={(e) => setNewSemester(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  required
+                >
+                  <option value="">Select semester...</option>
+                  {validSemesters.map((n) => (
+                    <option key={n} value={String(n)}>
+                      Semester {n}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {fieldKey === 'SECTION' && isStudent && (
+              <div>
+                <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                  Enter or select your requested section *
+                </label>
+                {validSections.length > 0 ? (
+                  <select
+                    value={newSection}
+                    onChange={(e) => setNewSection(e.target.value)}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                    required
+                  >
+                    <option value="">Select valid section in your department...</option>
+                    {Array.from(new Set(validSections.map((s) => s.sectionName))).map((secName) => (
+                      <option key={secName} value={secName}>
+                        Section {secName}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    placeholder="Enter section letter (e.g. A, B, C)"
+                    value={newSection}
+                    onChange={(e) => setNewSection(e.target.value.toUpperCase())}
+                    maxLength={4}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    required
+                  />
+                )}
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[11px] font-bold text-slate-700 mb-1">
+                Additional explanation (optional)
+              </label>
+              <input
+                type="text"
+                placeholder="Additional explanation (optional)"
+                value={reason}
+                onChange={(e) => setReason(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={submitting}
+              className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold disabled:opacity-60"
+            >
+              {submitting ? 'Submitting Request...' : 'Submit Request'}
+            </button>
           </form>
 
-          <div className="divide-y divide-slate-100 text-xs">
+          <div className="divide-y divide-slate-100 text-xs pt-2">
             {requests.map((r) => (
-              <div key={r.id} className="py-2 flex justify-between">
-                <span>{r.fieldName}: {r.requestedValue}</span>
-                <span className="font-bold text-campus-700">{r.status}</span>
+              <div key={r.id} className="py-2.5 space-y-0.5">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-slate-800">
+                    {r.fieldName}: "{r.previousValue}" → "{r.requestedValue}"
+                  </span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                      r.status === 'APPROVED'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : r.status === 'REJECTED'
+                        ? 'bg-red-50 text-red-700'
+                        : 'bg-amber-50 text-amber-800'
+                    }`}
+                  >
+                    {r.status}
+                  </span>
+                </div>
+                {r.rejectionReason && (
+                  <p className="text-[11px] text-red-600">Reason: {r.rejectionReason}</p>
+                )}
+                <p className="text-[10px] text-slate-400">
+                  Routed to: {r.approverTarget === 'OFFICIAL_OWNER' ? 'Official Owner' : 'College Admin'} • {formatDateTimeIst(r.createdAt)}
+                </p>
               </div>
             ))}
           </div>

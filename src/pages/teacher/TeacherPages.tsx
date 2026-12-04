@@ -20,8 +20,14 @@ import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
   findTeacherSingleNextClass,
-  isTeacherSession,
 } from '../../engine/academicEngines';
+import {
+  getTeacherAllocatedSubjects,
+  isAssessmentOwnedByTeacher,
+  isRecordAssignedToTeacher,
+  resolveTeacherAllowedIds,
+  TeacherAllocationEntry,
+} from '../../services/academicVisibilityService';
 import {
   batchSaveDocuments,
   fetchCollection,
@@ -32,14 +38,17 @@ import {
   Assignment,
   AssignmentSubmission,
   AttendanceRecord,
+  ClassAssignment,
   ClassSession,
   Exam,
+  Faculty,
   IATimetableItem,
   LeaveRequest,
   Quiz,
   QuizAttempt,
   ResourceItem,
   Student,
+  Subject,
   Timetable,
   TimetableSlot,
 } from '../../types/models';
@@ -49,6 +58,7 @@ import { exportTeacherSchedulePdf } from '../../utils/timetablePdfExporter';
 import { exportTeacherScheduleXlsx } from '../../utils/timetableExcelExporter';
 import {
   deducePeriodNumber,
+  formatTimeGreeting,
   getDayOrder,
   getEffectiveAcademicDay,
   getTodayIsoIst,
@@ -61,6 +71,8 @@ function useTeacherData() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
   const [sessions, setSessions] = useState<ClassSession[]>([]);
+  const [allocatedSubjects, setAllocatedSubjects] = useState<TeacherAllocationEntry[]>([]);
+  const [allowedTeacherIds, setAllowedTeacherIds] = useState<Set<string>>(new Set());
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
   const [students, setStudents] = useState<Student[]>([]);
   const [loading, setLoading] = useState(true);
@@ -69,14 +81,20 @@ function useTeacherData() {
     if (!currentUser) return;
     setLoading(true);
     try {
-      const [cs, tts, lvs, stus] = await Promise.all([
+      const [cs, tts, cas, subs, facs, lvs, stus] = await Promise.all([
         fetchCollection<ClassSession>(COLLECTIONS.CLASS_SESSIONS, collegeId),
         fetchCollection<Timetable>(COLLECTIONS.TIMETABLES, collegeId),
+        fetchCollection<ClassAssignment>(COLLECTIONS.CLASS_ASSIGNMENTS, collegeId),
+        fetchCollection<Subject>(COLLECTIONS.SUBJECTS, collegeId),
+        fetchCollection<Faculty>(COLLECTIONS.FACULTY, collegeId),
         fetchCollection<LeaveRequest>(COLLECTIONS.LEAVE_REQUESTS, collegeId),
         fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId),
       ]);
 
-      let myCs = cs.filter((s) => isTeacherSession(s, currentUser));
+      const allowedIds = resolveTeacherAllowedIds(currentUser, facs);
+      setAllowedTeacherIds(allowedIds);
+
+      let myCs = cs.filter((s) => isRecordAssignedToTeacher(s, currentUser, allowedIds));
       if (myCs.length === 0 && tts.length > 0) {
         const derived: ClassSession[] = [];
         for (const tt of tts) {
@@ -84,6 +102,7 @@ function useTeacherData() {
             const fakeCs: ClassSession = {
               sessionId: sl.slotId || sl.id || `TT_${derived.length}`,
               collegeId,
+              departmentId: tt.departmentId || '',
               subjectId: sl.subjectId || '',
               subjectCode: sl.subjectCode || '',
               subjectName: sl.subjectName,
@@ -101,12 +120,22 @@ function useTeacherData() {
               batch: sl.batch || 'ALL',
               duration: sl.duration || (sl.isLab ? 2 : 1),
             };
-            if (isTeacherSession(fakeCs, currentUser)) derived.push(fakeCs);
+            if (isRecordAssignedToTeacher(fakeCs, currentUser, allowedIds)) derived.push(fakeCs);
           }
         }
         myCs = derived;
       }
 
+      const myAllocations = getTeacherAllocatedSubjects(
+        currentUser,
+        cas,
+        myCs,
+        tts,
+        subs,
+        facs
+      );
+
+      setAllocatedSubjects(myAllocations);
       setSessions(myCs);
       setLeaves(lvs);
       setStudents(stus);
@@ -117,27 +146,45 @@ function useTeacherData() {
 
   useEffect(() => {
     reload();
-  }, [currentUser?.uid, collegeId]);
+  }, [currentUser?.uid, currentUser?.facultyId, collegeId]);
 
-  return { currentUser, collegeId, sessions, leaves, students, loading, reload };
+  return { currentUser, collegeId, sessions, allocatedSubjects, allowedTeacherIds, leaves, students, loading, reload };
 }
 
 export function TeacherDashboardPage() {
-  const { currentUser, collegeId, sessions, leaves, students, loading } = useTeacherData();
+  const { currentUser, collegeId, sessions, allowedTeacherIds, leaves, students, loading } = useTeacherData();
   const navigate = useNavigate();
   const [assignmentsCount, setAssignmentsCount] = useState(0);
   const [attAvg, setAttAvg] = useState('—');
+  const [greetingNow, setGreetingNow] = useState(() => new Date());
 
   useEffect(() => {
-    fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, collegeId).then((a) => setAssignmentsCount(a.length));
+    const refreshGreeting = () => setGreetingNow(new Date());
+    const id = window.setInterval(refreshGreeting, 60000);
+    window.addEventListener('focus', refreshGreeting);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', refreshGreeting);
+    };
+  }, []);
+
+  useEffect(() => {
+    fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, collegeId).then((a) => {
+      const mine = a.filter((item) => isAssessmentOwnedByTeacher(item, currentUser, allowedTeacherIds));
+      setAssignmentsCount(mine.length);
+    });
     fetchCollection<AttendanceRecord>(COLLECTIONS.ATTENDANCE, collegeId).then((att) => {
-      const mine = att.filter((r) => r.teacherUid === currentUser?.uid || r.facultyId === currentUser?.uid);
+      const mine = att.filter(
+        (r) =>
+          (r.teacherUid && allowedTeacherIds.has(r.teacherUid)) ||
+          (r.facultyId && allowedTeacherIds.has(r.facultyId))
+      );
       if (mine.length > 0) {
         const pres = mine.filter((r) => r.present || r.status === 'PRESENT').length;
         setAttAvg(`${Math.round((pres * 100) / mine.length)}%`);
       }
     });
-  }, [collegeId, currentUser?.uid]);
+  }, [collegeId, currentUser?.uid, allowedTeacherIds]);
 
   const effectiveDay = getEffectiveAcademicDay();
   const todaySessions = sessions
@@ -156,13 +203,15 @@ export function TeacherDashboardPage() {
     { label: 'Quizzes', to: '/teacher/quizzes', icon: <Award size={18} /> },
     { label: 'Gradebook', to: '/teacher/gradebook', icon: <FileSpreadsheet size={18} /> },
     { label: 'Leave & Substitution', to: '/teacher/leave', icon: <RefreshCw size={18} /> },
-    { label: 'AI Assistant', to: '/teacher/assistant', icon: <Sparkles size={18} /> },
+    { label: 'Feedback & Support', to: '/feedback', icon: <Sparkles size={18} /> },
   ];
+
+  const greetingHeading = formatTimeGreeting(currentUser?.name || 'Faculty', greetingNow);
 
   return (
     <DashboardLayout
-      title={`Welcome, ${currentUser?.name || 'Faculty'}`}
-      subtitle={`${currentUser?.designation || 'Faculty Member'} • ${currentUser?.collegeName || 'HKBK College of Engineering'}`}
+      title={greetingHeading}
+      subtitle={`Welcome back, ${currentUser?.name || 'Faculty'}! Here's your academic overview for today • ${currentUser?.collegeName || 'CampusSchedulerAI'}`}
     >
       <div className="space-y-6">
         {/* Next Class Hero Card */}
@@ -340,42 +389,51 @@ export function TeacherTimetablePage() {
 }
 
 export function TeacherSubjectsPage() {
-  const { sessions, loading } = useTeacherData();
-  const uniqueSubs = new Map<string, ClassSession[]>();
-  sessions.forEach((s) => {
-    const k = `${s.subjectName}_${s.semester}_${s.section}`;
-    const arr = uniqueSubs.get(k) || [];
-    arr.push(s);
-    uniqueSubs.set(k, arr);
-  });
+  const { currentUser, allocatedSubjects, loading } = useTeacherData();
 
   return (
-    <DashboardLayout title="My Assigned Subjects" subtitle="Subjects mapped to your academic schedule">
+    <DashboardLayout
+      title="My Allocated Subjects"
+      subtitle={`Read-only institutional subject allocations for ${currentUser?.name || 'Faculty'} (UID verified)`}
+    >
+      <div className="mb-4 p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs text-campus-900">
+        Only subjects explicitly allocated to your authenticated account are shown below. Subject allocations and edits are restricted to your College Administrator.
+      </div>
       {loading ? (
-        <p className="text-xs text-slate-500">Loading...</p>
-      ) : uniqueSubs.size === 0 ? (
+        <p className="text-xs text-slate-500">Loading your allocated subjects...</p>
+      ) : allocatedSubjects.length === 0 ? (
         <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
-          No active subjects found in published timetables.
+          No subject allocations found for your account ({currentUser?.email}). Please contact your College Admin to assign classes.
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {Array.from(uniqueSubs.entries()).map(([k, list]) => {
-            const first = list[0];
-            return (
-              <div key={k} className="bg-white p-5 rounded-2xl border border-slate-200">
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${first.isLab ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-campus-800'}`}>
-                  {first.isLab ? 'LABORATORY' : 'THEORY'}
+          {allocatedSubjects.map((alloc) => (
+            <div key={alloc.key} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${alloc.isLab ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-campus-800'}`}>
+                  {alloc.isLab ? 'LABORATORY' : 'THEORY'}
                 </span>
-                <h3 className="text-base font-bold text-slate-900 mt-2">{first.subjectName}</h3>
-                <p className="text-xs text-slate-500 mt-1">
-                  Semester {first.semester} • Section {first.section} {first.batch && first.batch !== 'ALL' ? `(${first.batch})` : ''}
-                </p>
-                <p className="text-xs font-semibold text-campus-700 mt-2">
-                  {list.length} slot(s) / week • Room {first.roomNumber}
-                </p>
+                {alloc.subjectCode && (
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold text-slate-700">
+                    {alloc.subjectCode}
+                  </span>
+                )}
               </div>
-            );
-          })}
+              <h3 className="text-base font-extrabold text-slate-900">{alloc.subjectName}</h3>
+              <div className="text-xs text-slate-600 space-y-1">
+                <p><strong>Department:</strong> {alloc.departmentName || alloc.departmentId || 'Assigned Department'}</p>
+                <p>
+                  <strong>Semester &amp; Section:</strong> Sem {alloc.semester || '—'} • Section {alloc.section}
+                  {alloc.batch && alloc.batch !== 'ALL' ? ` • Batch ${alloc.batch}` : ''}
+                </p>
+                <p><strong>Academic Year:</strong> {alloc.academicYear || '2026-27'}</p>
+              </div>
+              <div className="pt-2 border-t border-slate-100 text-[11px] font-semibold text-campus-700 flex items-center justify-between">
+                <span>Teacher: {alloc.teacherName || currentUser?.name}</span>
+                <span>{alloc.slotsCount > 0 ? `${alloc.slotsCount} slot(s)/wk` : `${alloc.weeklyHours || 0} hrs/wk`}</span>
+              </div>
+            </div>
+          ))}
         </div>
       )}
     </DashboardLayout>
@@ -568,42 +626,67 @@ export function TeacherAttendancePage() {
 }
 
 export function TeacherAssignmentsPage() {
-  const { currentUser } = useAuth();
+  const { currentUser, collegeId, allocatedSubjects, allowedTeacherIds } = useTeacherData();
   const [list, setList] = useState<Assignment[]>([]);
   const [subs, setSubs] = useState<AssignmentSubmission[]>([]);
   const [selectedAss, setSelectedAss] = useState<Assignment | null>(null);
-  const [form, setForm] = useState({ title: '', subjectName: '', dueDateStr: '', maxMarks: 20, targetAudience: 'ALL', targetValue: '', description: '' });
+  const [selectedAllocKey, setSelectedAllocKey] = useState('');
+  const [errMsg, setErrMsg] = useState('');
+  const [form, setForm] = useState({ title: '', dueDateStr: '', maxMarks: 20, description: '' });
 
-  const cId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  useEffect(() => {
+    if (!selectedAllocKey && allocatedSubjects.length > 0) {
+      setSelectedAllocKey(allocatedSubjects[0].key);
+    }
+  }, [allocatedSubjects, selectedAllocKey]);
+
   const load = () => {
-    fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, cId).then(setList);
+    fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, collegeId).then((all) =>
+      setList(all.filter((a) => isAssessmentOwnedByTeacher(a, currentUser, allowedTeacherIds)))
+    );
   };
   useEffect(() => {
     load();
-  }, [cId]);
+  }, [collegeId, allowedTeacherIds]);
+
+  const selectedAlloc = allocatedSubjects.find((a) => a.key === selectedAllocKey) || null;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrMsg('');
+    if (!selectedAlloc) {
+      setErrMsg('You must select one of your allocated subjects & sections.');
+      return;
+    }
     const id = `ASS_${Date.now()}`;
     await saveDocument(COLLECTIONS.ASSIGNMENTS, id, {
       id,
       assignmentId: id,
-      collegeId: cId,
-      departmentId: currentUser?.departmentId || 'DEP_1791378689578',
+      collegeId,
+      departmentId: selectedAlloc.departmentId || currentUser?.departmentId || '',
+      departmentName: selectedAlloc.departmentName || currentUser?.departmentName || '',
       teacherUid: currentUser?.uid || '',
-      facultyId: currentUser?.uid || '',
+      facultyId: selectedAlloc.facultyId || currentUser?.uid || '',
       teacherName: currentUser?.name || 'Faculty',
-      subjectName: form.subjectName.trim(),
+      subjectId: selectedAlloc.subjectId,
+      subjectCode: selectedAlloc.subjectCode,
+      subjectName: selectedAlloc.subjectName,
+      semester: selectedAlloc.semester,
+      semesterName: `Sem ${selectedAlloc.semester}`,
+      section: selectedAlloc.section,
+      sectionId: selectedAlloc.section,
+      sectionName: selectedAlloc.section,
+      batch: selectedAlloc.batch || 'ALL',
       title: form.title.trim(),
       description: form.description.trim(),
       dueDateStr: form.dueDateStr,
       maxMarks: form.maxMarks,
-      targetAudience: form.targetAudience,
-      targetValue: form.targetValue.trim(),
+      targetAudience: 'SECTION',
+      targetValue: selectedAlloc.section,
       status: 'PUBLISHED',
       createdAt: Date.now(),
     });
-    setForm({ title: '', subjectName: '', dueDateStr: '', maxMarks: 20, targetAudience: 'ALL', targetValue: '', description: '' });
+    setForm({ title: '', dueDateStr: '', maxMarks: 20, description: '' });
     load();
   };
 
@@ -614,70 +697,92 @@ export function TeacherAssignmentsPage() {
   };
 
   return (
-    <DashboardLayout title="Assignments & Evaluations" subtitle="Create coursework assignments and grade student submissions">
+    <DashboardLayout title="Assignments & Evaluations" subtitle="Create section-restricted coursework assignments for your allocated classes">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleCreate} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
           <h3 className="text-sm font-bold text-slate-900">Create New Assignment</h3>
-          <input
-            type="text"
-            placeholder="Title *"
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="text"
-            placeholder="Subject Name *"
-            value={form.subjectName}
-            onChange={(e) => setForm({ ...form, subjectName: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              type="date"
-              value={form.dueDateStr}
-              onChange={(e) => setForm({ ...form, dueDateStr: e.target.value })}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
-              required
-            />
-            <input
-              type="number"
-              placeholder="Max Marks"
-              value={form.maxMarks}
-              onChange={(e) => setForm({ ...form, maxMarks: Number(e.target.value) })}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            />
-          </div>
-          <textarea
-            rows={3}
-            placeholder="Instructions / Description"
-            value={form.description}
-            onChange={(e) => setForm({ ...form, description: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-          />
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
-            Publish Assignment
-          </button>
+          {errMsg && <div className="p-2.5 rounded-lg bg-red-50 text-xs text-red-700">{errMsg}</div>}
+          {allocatedSubjects.length === 0 ? (
+            <p className="text-xs text-amber-700 bg-amber-50 p-3 rounded-lg">
+              No allocated subjects/sections found for your UID. Contact your College Admin before publishing assignments.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Allocated Subject &amp; Section *</label>
+                <select
+                  value={selectedAllocKey}
+                  onChange={(e) => setSelectedAllocKey(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  required
+                >
+                  {allocatedSubjects.map((al) => (
+                    <option key={al.key} value={al.key}>
+                      {al.subjectName} — Sem {al.semester} Sec {al.section}{al.batch && al.batch !== 'ALL' ? ` (${al.batch})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <input
+                type="text"
+                placeholder="Assignment Title *"
+                value={form.title}
+                onChange={(e) => setForm({ ...form, title: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                required
+              />
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={form.dueDateStr}
+                  onChange={(e) => setForm({ ...form, dueDateStr: e.target.value })}
+                  className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  required
+                />
+                <input
+                  type="number"
+                  placeholder="Max Marks"
+                  value={form.maxMarks}
+                  onChange={(e) => setForm({ ...form, maxMarks: Number(e.target.value) })}
+                  className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+              </div>
+              <textarea
+                rows={3}
+                placeholder="Instructions / Description"
+                value={form.description}
+                onChange={(e) => setForm({ ...form, description: e.target.value })}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              />
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
+                Publish to Selected Section
+              </button>
+            </>
+          )}
         </form>
 
         <div className="lg:col-span-2 space-y-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-2.5">
-            <h3 className="text-sm font-bold text-slate-900">Published Assignments ({list.length})</h3>
-            {list.map((a) => (
-              <div
-                key={a.id}
-                onClick={() => viewSubmissions(a)}
-                className="p-3.5 rounded-xl border border-slate-200 hover:border-campus-600 cursor-pointer flex justify-between"
-              >
-                <div>
-                  <p className="font-bold text-sm text-slate-900">{a.title}</p>
-                  <p className="text-xs text-slate-500">{a.subjectName} • Due: {a.dueDateStr} • Max Marks: {a.maxMarks}</p>
+            <h3 className="text-sm font-bold text-slate-900">My Published Assignments ({list.length})</h3>
+            {list.length === 0 ? (
+              <p className="text-xs text-slate-500">No assignments created by you yet.</p>
+            ) : (
+              list.map((a) => (
+                <div
+                  key={a.id}
+                  onClick={() => viewSubmissions(a)}
+                  className="p-3.5 rounded-xl border border-slate-200 hover:border-campus-600 cursor-pointer flex justify-between items-center gap-2"
+                >
+                  <div>
+                    <p className="font-bold text-sm text-slate-900">{a.title}</p>
+                    <p className="text-xs text-slate-500">
+                      {a.subjectName} • Sem {a.semester || '—'} Sec {a.section || a.sectionName || a.targetValue || '—'} • Due: {a.dueDateStr} • Max Marks: {a.maxMarks}
+                    </p>
+                  </div>
+                  <span className="text-xs font-bold text-campus-700 shrink-0">View Submissions →</span>
                 </div>
-                <span className="text-xs font-bold text-campus-700">View Submissions →</span>
-              </div>
-            ))}
+              ))
+            )}
           </div>
 
           {selectedAss && (
@@ -719,27 +824,37 @@ export function TeacherAssignmentsPage() {
 }
 
 export function TeacherResourcesPage() {
-  const { currentUser } = useAuth();
-  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const { currentUser, collegeId, allocatedSubjects } = useTeacherData();
   const [resources, setResources] = useState<ResourceItem[]>([]);
-  const [form, setForm] = useState({ title: '', subjectName: '', resourceType: 'Notes PDF', fileUrl: '', description: '' });
+  const [selectedAllocKey, setSelectedAllocKey] = useState('');
+  const [form, setForm] = useState({ title: '', resourceType: 'Notes PDF', fileUrl: '', description: '' });
+
+  useEffect(() => {
+    if (!selectedAllocKey && allocatedSubjects.length > 0) setSelectedAllocKey(allocatedSubjects[0].key);
+  }, [allocatedSubjects, selectedAllocKey]);
 
   const load = () => fetchCollection<ResourceItem>(COLLECTIONS.RESOURCES, collegeId).then(setResources);
   useEffect(() => {
     load();
   }, [collegeId]);
 
+  const selectedAlloc = allocatedSubjects.find((a) => a.key === selectedAllocKey) || null;
+
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedAlloc) return;
     const id = `RES_${Date.now()}`;
     await saveDocument(COLLECTIONS.RESOURCES, id, {
       id,
       resourceId: id,
       collegeId,
-      departmentId: currentUser?.departmentId || 'DEP_1791378689578',
+      departmentId: selectedAlloc.departmentId || currentUser?.departmentId || '',
       teacherUid: currentUser?.uid || '',
-      uploadedByFacultyId: currentUser?.uid || '',
-      subjectName: form.subjectName.trim(),
+      uploadedByFacultyId: selectedAlloc.facultyId || currentUser?.uid || '',
+      subjectId: selectedAlloc.subjectId,
+      subjectName: selectedAlloc.subjectName,
+      semester: String(selectedAlloc.semester),
+      section: selectedAlloc.section,
       title: form.title.trim(),
       fileUrl: form.fileUrl.trim(),
       url: form.fileUrl.trim(),
@@ -747,28 +862,36 @@ export function TeacherResourcesPage() {
       description: form.description.trim(),
       createdAt: Date.now(),
     });
-    setForm({ title: '', subjectName: '', resourceType: 'Notes PDF', fileUrl: '', description: '' });
+    setForm({ title: '', resourceType: 'Notes PDF', fileUrl: '', description: '' });
     load();
   };
 
   return (
-    <DashboardLayout title="Study Resources & Notes" subtitle="Share lecture slides, notes, and reference links">
+    <DashboardLayout title="Study Resources & Notes" subtitle="Share lecture slides and notes for your allocated subjects & sections">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleAdd} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
           <h3 className="text-sm font-bold text-slate-900">Upload / Share Resource</h3>
+          <select
+            value={selectedAllocKey}
+            onChange={(e) => setSelectedAllocKey(e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+            required
+          >
+            {allocatedSubjects.length === 0 ? (
+              <option value="">No allocated subjects available</option>
+            ) : (
+              allocatedSubjects.map((al) => (
+                <option key={al.key} value={al.key}>
+                  {al.subjectName} — Sem {al.semester} Sec {al.section}
+                </option>
+              ))
+            )}
+          </select>
           <input
             type="text"
             placeholder="Resource Title *"
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="text"
-            placeholder="Subject Name *"
-            value={form.subjectName}
-            onChange={(e) => setForm({ ...form, subjectName: e.target.value })}
             className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
             required
           />
@@ -810,11 +933,10 @@ export function TeacherResourcesPage() {
 }
 
 export function TeacherQuizzesPage() {
-  const { currentUser } = useAuth();
-  const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
+  const { currentUser, collegeId, allocatedSubjects, allowedTeacherIds } = useTeacherData();
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
+  const [selectedAllocKey, setSelectedAllocKey] = useState('');
   const [title, setTitle] = useState('');
-  const [subjectName, setSubjectName] = useState('');
   const [durationMinutes, setDurationMinutes] = useState(20);
   const [questionText, setQuestionText] = useState('');
   const [opt1, setOpt1] = useState('');
@@ -823,25 +945,49 @@ export function TeacherQuizzesPage() {
   const [opt4, setOpt4] = useState('');
   const [correctIdx, setCorrectIdx] = useState(0);
 
-  const load = () => fetchCollection<Quiz>(COLLECTIONS.QUIZZES, collegeId).then(setQuizzes);
+  useEffect(() => {
+    if (!selectedAllocKey && allocatedSubjects.length > 0) {
+      setSelectedAllocKey(allocatedSubjects[0].key);
+    }
+  }, [allocatedSubjects, selectedAllocKey]);
+
+  const load = () =>
+    fetchCollection<Quiz>(COLLECTIONS.QUIZZES, collegeId).then((all) =>
+      setQuizzes(all.filter((q) => isAssessmentOwnedByTeacher(q, currentUser, allowedTeacherIds)))
+    );
   useEffect(() => {
     load();
-  }, [collegeId]);
+  }, [collegeId, allowedTeacherIds]);
+
+  const selectedAlloc = allocatedSubjects.find((a) => a.key === selectedAllocKey) || null;
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!selectedAlloc) return;
     const id = `QUIZ_${Date.now()}`;
     await saveDocument(COLLECTIONS.QUIZZES, id, {
       id,
       quizId: id,
       collegeId,
-      departmentId: currentUser?.departmentId || 'DEP_1791378689578',
-      subjectName: subjectName.trim(),
+      departmentId: selectedAlloc.departmentId || currentUser?.departmentId || '',
+      departmentName: selectedAlloc.departmentName || currentUser?.departmentName || '',
+      teacherUid: currentUser?.uid || '',
+      facultyId: selectedAlloc.facultyId || currentUser?.uid || '',
+      teacherName: currentUser?.name || 'Faculty',
+      subjectId: selectedAlloc.subjectId,
+      subjectCode: selectedAlloc.subjectCode,
+      subjectName: selectedAlloc.subjectName,
+      semester: selectedAlloc.semester,
+      section: selectedAlloc.section,
+      sectionId: selectedAlloc.section,
+      batch: selectedAlloc.batch || 'ALL',
       title: title.trim(),
       durationMinutes,
       totalMarks: 10,
-      targetAudience: 'ALL',
+      targetAudience: 'SECTION',
+      targetValue: selectedAlloc.section,
       createdBy: currentUser?.name || 'Faculty',
+      createdAt: Date.now(),
       questions: [
         {
           questionText: questionText.trim(),
@@ -851,7 +997,6 @@ export function TeacherQuizzesPage() {
       ],
     });
     setTitle('');
-    setSubjectName('');
     setQuestionText('');
     setOpt1('');
     setOpt2('');
@@ -861,42 +1006,70 @@ export function TeacherQuizzesPage() {
   };
 
   return (
-    <DashboardLayout title="Quizzes & Assessments" subtitle="Publish interactive online MCQ quizzes for students">
+    <DashboardLayout title="Quizzes & Assessments" subtitle="Publish section-targeted MCQ quizzes strictly to your allocated students">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <form onSubmit={handleCreate} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-2.5 h-fit">
           <h3 className="text-sm font-bold text-slate-900">Create Assessment</h3>
-          <input type="text" placeholder="Quiz Title *" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
-          <input type="text" placeholder="Subject *" value={subjectName} onChange={(e) => setSubjectName(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
-          <input type="number" placeholder="Duration (mins)" value={durationMinutes} onChange={(e) => setDurationMinutes(Number(e.target.value))} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
-          <input type="text" placeholder="Question *" value={questionText} onChange={(e) => setQuestionText(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
-          <div className="grid grid-cols-2 gap-2">
-            <input type="text" placeholder="Option A *" value={opt1} onChange={(e) => setOpt1(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
-            <input type="text" placeholder="Option B *" value={opt2} onChange={(e) => setOpt2(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
-            <input type="text" placeholder="Option C *" value={opt3} onChange={(e) => setOpt3(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
-            <input type="text" placeholder="Option D *" value={opt4} onChange={(e) => setOpt4(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
-          </div>
-          <select value={correctIdx} onChange={(e) => setCorrectIdx(Number(e.target.value))} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white">
-            <option value={0}>Correct: Option A</option>
-            <option value={1}>Correct: Option B</option>
-            <option value={2}>Correct: Option C</option>
-            <option value={3}>Correct: Option D</option>
-          </select>
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
-            Publish Quiz
-          </button>
+          {allocatedSubjects.length === 0 ? (
+            <p className="text-xs text-amber-700 bg-amber-50 p-3 rounded-lg">
+              No allocated subjects/sections found for your UID. Contact your College Admin before publishing quizzes.
+            </p>
+          ) : (
+            <>
+              <div>
+                <label className="block text-[11px] font-bold text-slate-600 mb-1">Allocated Subject &amp; Section *</label>
+                <select
+                  value={selectedAllocKey}
+                  onChange={(e) => setSelectedAllocKey(e.target.value)}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  required
+                >
+                  {allocatedSubjects.map((al) => (
+                    <option key={al.key} value={al.key}>
+                      {al.subjectName} — Sem {al.semester} Sec {al.section}{al.batch && al.batch !== 'ALL' ? ` (${al.batch})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <input type="text" placeholder="Quiz Title *" value={title} onChange={(e) => setTitle(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
+              <input type="number" placeholder="Duration (mins)" value={durationMinutes} onChange={(e) => setDurationMinutes(Number(e.target.value))} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
+              <input type="text" placeholder="Question *" value={questionText} onChange={(e) => setQuestionText(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
+              <div className="grid grid-cols-2 gap-2">
+                <input type="text" placeholder="Option A *" value={opt1} onChange={(e) => setOpt1(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
+                <input type="text" placeholder="Option B *" value={opt2} onChange={(e) => setOpt2(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
+                <input type="text" placeholder="Option C *" value={opt3} onChange={(e) => setOpt3(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
+                <input type="text" placeholder="Option D *" value={opt4} onChange={(e) => setOpt4(e.target.value)} className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg" required />
+              </div>
+              <select value={correctIdx} onChange={(e) => setCorrectIdx(Number(e.target.value))} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white">
+                <option value={0}>Correct: Option A</option>
+                <option value={1}>Correct: Option B</option>
+                <option value={2}>Correct: Option C</option>
+                <option value={3}>Correct: Option D</option>
+              </select>
+              <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
+                Publish Quiz to Section
+              </button>
+            </>
+          )}
         </form>
 
         <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
-          <h3 className="text-sm font-bold text-slate-900">Published Quizzes ({quizzes.length})</h3>
-          {quizzes.map((q) => (
-            <div key={q.id} className="p-3.5 rounded-xl border border-slate-200">
-              <div className="flex justify-between">
-                <span className="font-bold text-sm text-slate-900">{q.title}</span>
-                <span className="text-xs font-bold text-campus-700">{q.durationMinutes} mins</span>
+          <h3 className="text-sm font-bold text-slate-900">My Published Quizzes ({quizzes.length})</h3>
+          {quizzes.length === 0 ? (
+            <p className="text-xs text-slate-500">No quizzes created by you yet.</p>
+          ) : (
+            quizzes.map((q) => (
+              <div key={q.id} className="p-3.5 rounded-xl border border-slate-200">
+                <div className="flex justify-between">
+                  <span className="font-bold text-sm text-slate-900">{q.title}</span>
+                  <span className="text-xs font-bold text-campus-700">{q.durationMinutes} mins</span>
+                </div>
+                <p className="text-xs text-slate-500 mt-1">
+                  {q.subjectName} • Sem {q.semester || '—'} Sec {q.section || q.targetValue || '—'} {q.batch && q.batch !== 'ALL' ? `(${q.batch})` : ''} • {q.questions?.length || 0} question(s)
+                </p>
               </div>
-              <p className="text-xs text-slate-500 mt-1">{q.subjectName} • {q.questions?.length || 0} question(s)</p>
-            </div>
-          ))}
+            ))
+          )}
         </div>
       </div>
     </DashboardLayout>

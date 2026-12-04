@@ -10,6 +10,7 @@ import {
   OwnerAccessManagementPage,
   OwnerAnalyticsPage,
   OwnerDashboardPage,
+  OwnerProfileChangeRequestsPage,
   PlatformUpdatesPage,
   SystemGovernancePage,
 } from './pages/owner/OwnerPages';
@@ -58,14 +59,23 @@ import {
 import {
   StudentAcademicsPage,
   StudentAssignmentsPage,
+  StudentAttendancePage,
+  StudentCourseWorkPage,
   StudentDashboardPage,
   StudentExamsPage,
   StudentLeavePage,
+  StudentOverviewPage,
   StudentQuizzesPage,
   StudentResourcesPage,
   StudentSubjectsPage,
+  StudentSyllabusPage,
   StudentTimetablePage,
 } from './pages/student/StudentPages';
+import {
+  AdminFeedbackManagementPage,
+  FeedbackSupportPage,
+  OwnerFeedbackSupportPage,
+} from './pages/shared/FeedbackSupportPage';
 import {
   AiAssistantPage,
   DiscussionForumPage,
@@ -151,6 +161,8 @@ export default function App() {
           <Route path="/owner/teachers" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerTeacherManagementPage /></ProtectedRoute>} />
           <Route path="/owner/students" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerStudentManagementPage /></ProtectedRoute>} />
           <Route path="/owner/payments" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerPaymentDashboardPage /></ProtectedRoute>} />
+          <Route path="/owner/profile-requests" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerProfileChangeRequestsPage /></ProtectedRoute>} />
+          <Route path="/owner/feedback" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerFeedbackSupportPage /></ProtectedRoute>} />
           <Route path="/owner/access" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAccessManagementPage /></ProtectedRoute>} />
           <Route path="/owner/updates" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><PlatformUpdatesPage /></ProtectedRoute>} />
           <Route path="/owner/analytics" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAnalyticsPage /></ProtectedRoute>} />
@@ -173,6 +185,7 @@ export default function App() {
           <Route path="/admin/exams" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ExamAndIASchedulingPage /></ProtectedRoute>} />
           <Route path="/admin/reports" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminReportsPage /></ProtectedRoute>} />
           <Route path="/admin/notifications" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><NotificationBroadcastPage /></ProtectedRoute>} />
+          <Route path="/admin/feedback" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminFeedbackManagementPage /></ProtectedRoute>} />
           <Route path="/admin/reconciliation" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><DataReconciliationPage /></ProtectedRoute>} />
 
           {/* Teacher Routes */}
@@ -193,7 +206,11 @@ export default function App() {
           {/* Student Routes */}
           <Route path="/student" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentDashboardPage /></ProtectedRoute>} />
           <Route path="/student/timetable" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentTimetablePage /></ProtectedRoute>} />
+          <Route path="/student/attendance" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAttendancePage /></ProtectedRoute>} />
           <Route path="/student/academics" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAcademicsPage /></ProtectedRoute>} />
+          <Route path="/student/overview" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentOverviewPage /></ProtectedRoute>} />
+          <Route path="/student/syllabus" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSyllabusPage /></ProtectedRoute>} />
+          <Route path="/student/coursework" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentCourseWorkPage /></ProtectedRoute>} />
           <Route path="/student/subjects" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSubjectsPage /></ProtectedRoute>} />
           <Route path="/student/assignments" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAssignmentsPage /></ProtectedRoute>} />
           <Route path="/student/quizzes" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentQuizzesPage /></ProtectedRoute>} />
@@ -205,6 +222,7 @@ export default function App() {
           {/* Shared Authenticated Routes */}
           <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
           <Route path="/discussion" element={<ProtectedRoute><DiscussionForumPage /></ProtectedRoute>} />
+          <Route path="/feedback" element={<ProtectedRoute><FeedbackSupportPage /></ProtectedRoute>} />
           <Route path="/settings" element={<ProtectedRoute><SettingsAndProfilePage /></ProtectedRoute>} />
           <Route path="/help" element={<ProtectedRoute><HelpCenterPage /></ProtectedRoute>} />
 

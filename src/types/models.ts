@@ -416,8 +416,13 @@ export interface Assignment {
   subjectName: string;
   semesterId?: string;
   semesterName?: string;
+  semester?: number | string;
   sectionId?: string;
   sectionName?: string;
+  section?: string;
+  batch?: string;
+  subjectCode?: string;
+  departmentName?: string;
   title: string;
   description: string;
   startDate?: string;
@@ -461,8 +466,17 @@ export interface Quiz {
   quizId?: string;
   collegeId: string;
   departmentId?: string;
+  departmentName?: string;
   subjectId?: string;
+  subjectCode?: string;
   subjectName: string;
+  semester?: number | string;
+  section?: string;
+  sectionId?: string;
+  batch?: string;
+  teacherUid?: string;
+  facultyId?: string;
+  teacherName?: string;
   title: string;
   durationMinutes: number;
   deadline?: string;
@@ -470,6 +484,7 @@ export interface Quiz {
   targetValue?: string;
   totalMarks?: number;
   createdBy?: string;
+  createdAt?: number;
   questions: QuizQuestion[];
 }
 
@@ -725,15 +740,73 @@ export interface PlatformUpdate {
 export interface ProfileChangeRequest {
   id: string;
   collegeId: string;
+  collegeName?: string;
   userUid: string;
   userName: string;
+  userEmail?: string;
   userRole: string;
+  approverTarget?: 'COLLEGE_ADMIN' | 'OFFICIAL_OWNER' | string;
+  fieldKey?: 'NAME' | 'PHONE' | 'SEMESTER' | 'SECTION' | string;
   fieldName: string;
   previousValue: string;
   requestedValue: string;
-  reason: string;
+  reason?: string;
   status: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
   adminDecisionNotes?: string;
+  rejectionReason?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
   createdAt: number;
   reviewedAt?: number;
+}
+
+export type FeedbackCategory =
+  | 'SUGGEST_FEATURE'
+  | 'SUGGEST_IMPROVEMENT'
+  | 'REPORT_PROBLEM'
+  | 'TECH_SUPPORT'
+  | 'OTHER'
+  | string;
+
+export type FeedbackStatus =
+  | 'SUBMITTED'
+  | 'UNDER_REVIEW'
+  | 'IN_PROGRESS'
+  | 'RESOLVED'
+  | 'REJECTED'
+  | string;
+
+export interface FeedbackRequest {
+  id: string;
+  userUid: string;
+  userName: string;
+  userEmail: string;
+  userRole: string;
+  collegeId: string;
+  collegeName?: string;
+  approverTarget: 'COLLEGE_ADMIN' | 'OFFICIAL_OWNER' | string;
+  category: FeedbackCategory;
+  subject: string;
+  description: string;
+  priority: 'LOW' | 'MEDIUM' | 'HIGH' | string;
+  attachmentDataUrl?: string;
+  status: FeedbackStatus;
+  adminResponse?: string;
+  rejectionReason?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  createdAt: number;
+  updatedAt?: number;
+}
+
+export interface FeedbackResponse {
+  id: string;
+  feedbackId: string;
+  collegeId: string;
+  responderUid: string;
+  responderName: string;
+  responderRole: string;
+  status: FeedbackStatus;
+  message: string;
+  createdAt: number;
 }

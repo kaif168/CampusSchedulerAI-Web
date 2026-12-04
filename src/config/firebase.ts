@@ -91,4 +91,6 @@ export const COLLECTIONS = {
   SUBSCRIPTION_RECORDS: "subscriptionRecords",
   PLATFORM_CONFIG: "platformConfig",
   OWNER_AUDIT_LOGS: "ownerAuditLogs",
+  FEEDBACK_REQUESTS: "feedbackRequests",
+  FEEDBACK_RESPONSES: "feedbackResponses",
 } as const;

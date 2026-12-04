@@ -43,6 +43,11 @@ import {
 import { DashboardLayout } from '../../components/Layout';
 import { exportAuditReportPdf } from '../../utils/timetablePdfExporter';
 import { formatCollegeName } from '../../utils/collegeIdentity';
+import {
+  fetchProfileChangeRequestsForAdmin,
+  formatDateTimeIst,
+  reviewProfileChangeRequest,
+} from '../../services/platformService';
 
 export function AdminAttendanceAuditPage() {
   const { currentUser } = useAuth();
@@ -345,83 +350,134 @@ export function AdminProfileChangeRequestsPage() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
   const [requests, setRequests] = useState<ProfileChangeRequest[]>([]);
+  const [selected, setSelected] = useState<ProfileChangeRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
 
   const load = () => {
-    fetchCollection<ProfileChangeRequest>(COLLECTIONS.PROFILE_CHANGE_REQUESTS, collegeId).then((list) =>
-      setRequests(list.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)))
-    );
+    fetchProfileChangeRequestsForAdmin(collegeId).then(setRequests);
   };
   useEffect(() => {
     load();
   }, [collegeId]);
 
-  const handleApprove = async (req: ProfileChangeRequest) => {
-    const userUpdates: Record<string, any> = {};
-    if (req.fieldName === 'Display Name') userUpdates.name = req.requestedValue;
-    else if (req.fieldName === 'Contact Phone Number') userUpdates.phone = req.requestedValue;
-    else if (req.fieldName === 'Profile Photo Link') userUpdates.photoUrl = req.requestedValue;
-    else if (req.fieldName.includes('Semester')) {
-      const semDigits = req.requestedValue.replace(/[^0-9]/g, '');
-      userUpdates.semester = semDigits || '7';
+  const handleDecision = async (req: ProfileChangeRequest, decision: 'APPROVED' | 'REJECTED') => {
+    if (!currentUser) return;
+    setErrMsg('');
+    setStatusMsg('');
+    try {
+      await reviewProfileChangeRequest({
+        request: req,
+        decision,
+        reviewer: currentUser,
+        rejectionReason: decision === 'REJECTED' ? rejectReason : undefined,
+      });
+      setStatusMsg(
+        decision === 'APPROVED'
+          ? `Approved and updated ${req.userName}'s Firestore profile (${req.fieldName} → "${req.requestedValue}").`
+          : `Rejected request for ${req.userName} and sent notification.`
+      );
+      setSelected(null);
+      setRejectReason('');
+      load();
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Unable to process request.');
     }
-
-    await saveDocument(COLLECTIONS.USERS, req.userUid, userUpdates);
-    await updateDocument(COLLECTIONS.PROFILE_CHANGE_REQUESTS, req.id, {
-      status: 'APPROVED',
-      reviewedAt: Date.now(),
-    });
-    setStatusMsg(`Approved and applied update for ${req.userName}.`);
-    load();
   };
 
   return (
-    <DashboardLayout title="Profile Change Approvals" subtitle="Verify and apply Faculty & Student modification requests">
+    <DashboardLayout
+      title="Profile Change Requests"
+      subtitle="Verify and apply Teacher & Student profile updates in your college (College Admin requests route to Official Owner)"
+    >
       <div className="space-y-4">
-        {statusMsg && <div className="p-3 rounded-xl bg-emerald-50 text-xs font-bold text-emerald-800">{statusMsg}</div>}
+        {statusMsg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">{statusMsg}</div>}
+        {errMsg && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">{errMsg}</div>}
         {requests.length === 0 ? (
           <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
-            No profile change requests submitted yet.
+            No Student or Teacher profile change requests submitted for your college yet.
           </div>
         ) : (
-          <div className="space-y-3">
-            {requests.map((r) => (
-              <div key={r.id} className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <UserCheck size={15} className="text-campus-700" />
-                    <span className="font-bold text-sm text-slate-900">{r.userName}</span>
-                    <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{r.userRole}</span>
-                    <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 text-[10px] font-bold">{r.status}</span>
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-3">
+              {requests.map((r) => (
+                <div
+                  key={r.id}
+                  onClick={() => setSelected(r)}
+                  className={`bg-white p-4 rounded-xl border cursor-pointer space-y-1.5 text-xs ${
+                    selected?.id === r.id ? 'border-campus-700 ring-2 ring-campus-100' : 'border-slate-200 hover:border-campus-400'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <UserCheck size={15} className="text-campus-700" />
+                      <span className="font-extrabold text-sm text-slate-900">{r.userName}</span>
+                      <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">{r.userRole}</span>
+                    </div>
+                    <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                      r.status === 'APPROVED' ? 'bg-emerald-50 text-emerald-700' : r.status === 'REJECTED' ? 'bg-red-50 text-red-700' : 'bg-amber-50 text-amber-800'
+                    }`}>
+                      {r.status}
+                    </span>
                   </div>
-                  <p className="text-xs text-slate-700 mt-1">
+                  <p className="text-slate-600">{r.userEmail} • {r.collegeName || r.collegeId}</p>
+                  <p className="text-slate-800">
                     <strong>{r.fieldName}:</strong> "{r.previousValue}" → <strong>"{r.requestedValue}"</strong>
                   </p>
-                  <p className="text-[11px] text-slate-500">Reason: {r.reason}</p>
+                  <p className="text-[11px] text-slate-500">Explanation: {r.reason || 'None provided'}</p>
+                  <p className="text-[10px] text-slate-400">Requested: {formatDateTimeIst(r.createdAt)}</p>
                 </div>
-                {r.status === 'PENDING' && (
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => handleApprove(r)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold"
-                    >
-                      Approve & Apply
-                    </button>
-                    <button
-                      onClick={() =>
-                        updateDocument(COLLECTIONS.PROFILE_CHANGE_REQUESTS, r.id, {
-                          status: 'REJECTED',
-                          reviewedAt: Date.now(),
-                        }).then(load)
-                      }
-                      className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-xs font-bold"
-                    >
-                      Reject
-                    </button>
+              ))}
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 h-fit space-y-3 text-xs">
+              {!selected ? (
+                <p className="text-slate-500 text-center py-8">Select any request card to inspect old vs requested values and approve or reject.</p>
+              ) : (
+                <>
+                  <h4 className="text-sm font-extrabold text-slate-900">View Profile Request</h4>
+                  <div className="space-y-1 text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200">
+                    <p><strong>Requester:</strong> {selected.userName}</p>
+                    <p><strong>Email:</strong> {selected.userEmail || 'N/A'}</p>
+                    <p><strong>Role:</strong> {selected.userRole}</p>
+                    <p><strong>College:</strong> {selected.collegeName || selected.collegeId}</p>
+                    <p><strong>Requested Field:</strong> {selected.fieldName}</p>
+                    <p><strong>Existing Value:</strong> {selected.previousValue}</p>
+                    <p><strong>Requested New Value:</strong> {selected.requestedValue}</p>
+                    <p><strong>Explanation:</strong> {selected.reason || 'None'}</p>
+                    <p><strong>Request Date:</strong> {formatDateTimeIst(selected.createdAt)}</p>
+                    <p><strong>Status:</strong> {selected.status}</p>
+                    {selected.rejectionReason && <p className="text-red-600"><strong>Rejection Reason:</strong> {selected.rejectionReason}</p>}
                   </div>
-                )}
-              </div>
-            ))}
+                  {selected.status === 'PENDING' && (
+                    <div className="space-y-2.5">
+                      <input
+                        type="text"
+                        placeholder="Rejection reason (required if rejecting)"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleDecision(selected, 'APPROVED')}
+                          className="flex-1 py-2 rounded-lg bg-emerald-600 text-white font-bold"
+                        >
+                          Approve &amp; Apply
+                        </button>
+                        <button
+                          onClick={() => handleDecision(selected, 'REJECTED')}
+                          className="flex-1 py-2 rounded-lg bg-red-600 text-white font-bold"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
           </div>
         )}
       </div>

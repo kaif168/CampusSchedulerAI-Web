@@ -38,39 +38,72 @@ import { exportTimetablePdf } from '../../utils/timetablePdfExporter';
 import { exportTimetableXlsx } from '../../utils/timetableExcelExporter';
 import {
   extractSemesterNumber,
+  formatTimeGreeting,
   getEffectiveAcademicDay,
   normalizeSection,
   parseTimeToMinutes,
 } from '../../utils/timeUtils';
+import {
+  findMatchedStudentRecord,
+  isStudentEligibleForAssessment,
+} from '../../services/academicVisibilityService';
+import { Student } from '../../types/models';
 
 function useStudentScheduleData() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
-  const studentSem = extractSemesterNumber(currentUser?.semester) || 7;
-  const studentSec = normalizeSection(currentUser?.sectionId) || 'A';
 
+  const [studentProfile, setStudentProfile] = useState<Student | null>(null);
+  const [subjects, setSubjects] = useState<Subject[]>([]);
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [timetable, setTimetable] = useState<Timetable | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const studentDeptId = studentProfile?.departmentId || currentUser?.departmentId || '';
+  const studentSem =
+    extractSemesterNumber(studentProfile?.semester ?? currentUser?.semester) || 7;
+  const studentSec =
+    normalizeSection(studentProfile?.sectionName || studentProfile?.section || currentUser?.sectionId) || 'A';
+  const studentBatch = ((studentProfile as any)?.batch || '').trim();
+
   useEffect(() => {
     setLoading(true);
     Promise.all([
+      fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId),
+      fetchCollection<Subject>(COLLECTIONS.SUBJECTS, collegeId),
       fetchCollection<ClassSession>(COLLECTIONS.CLASS_SESSIONS, collegeId),
       fetchCollection<Timetable>(COLLECTIONS.TIMETABLES, collegeId),
     ])
-      .then(([cs, tts]) => {
+      .then(([stus, subs, cs, tts]) => {
+        const matchedStu = findMatchedStudentRecord(currentUser, stus);
+        setStudentProfile(matchedStu);
+
+        const resolvedSem =
+          extractSemesterNumber(matchedStu?.semester ?? currentUser?.semester) || 7;
+        const resolvedSec =
+          normalizeSection(matchedStu?.sectionName || matchedStu?.section || currentUser?.sectionId) || 'A';
+        const resolvedDept = matchedStu?.departmentId || currentUser?.departmentId || '';
+
+        const eligibleSubs = subs.filter(
+          (s) =>
+            (!s.semester || s.semester === resolvedSem) &&
+            (!resolvedDept || !s.departmentId || s.departmentId === resolvedDept)
+        );
+        setSubjects(eligibleSubs);
+
         const matchedTt = tts.find(
           (t) =>
-            (!t.semester || t.semester === studentSem) &&
-            (!t.section || normalizeSection(t.section) === studentSec)
+            (!t.semester || t.semester === resolvedSem) &&
+            (!t.section || normalizeSection(t.section) === resolvedSec) &&
+            (!resolvedDept || !t.departmentId || t.departmentId === resolvedDept)
         );
         if (matchedTt) setTimetable(matchedTt);
 
         const matchedCs = cs.filter(
           (s) =>
-            (!s.semester || s.semester === studentSem) &&
-            (!s.section || normalizeSection(s.section) === studentSec)
+            (!s.semester || s.semester === resolvedSem) &&
+            (!s.section || normalizeSection(s.section) === resolvedSec) &&
+            (!resolvedDept || !s.departmentId || s.departmentId === resolvedDept)
         );
         if (matchedCs.length > 0) {
           setSessions(matchedCs);
@@ -79,6 +112,7 @@ function useStudentScheduleData() {
             matchedTt.slots.map((sl, i) => ({
               sessionId: sl.slotId || sl.id || `S_${i}`,
               collegeId,
+              departmentId: matchedTt.departmentId || '',
               subjectId: sl.subjectId || '',
               subjectCode: sl.subjectCode || '',
               subjectName: sl.subjectName,
@@ -88,7 +122,7 @@ function useStudentScheduleData() {
               startTime: sl.startTime,
               endTime: sl.endTime,
               semester: matchedTt.semester,
-              section: matchedTt.section || studentSec,
+              section: matchedTt.section || resolvedSec,
               roomNumber: sl.roomName || sl.roomNumber || '101',
               classType: sl.classType || (sl.isLab ? 'Lab' : 'Theory'),
               isLab: !!sl.isLab,
@@ -99,24 +133,64 @@ function useStudentScheduleData() {
         }
       })
       .finally(() => setLoading(false));
-  }, [collegeId, studentSem, studentSec]);
+  }, [collegeId, currentUser?.uid, currentUser?.semester, currentUser?.sectionId, currentUser?.departmentId]);
 
-  return { currentUser, collegeId, studentSem, studentSec, sessions, timetable, loading };
+  const eligibleSubjectIds = new Set<string>();
+  const eligibleSubjectNames = new Set<string>();
+  subjects.forEach((s) => {
+    if (s.id) eligibleSubjectIds.add(s.id.trim());
+    const nm = (s.name || s.subjectName || '').trim().toLowerCase();
+    if (nm) eligibleSubjectNames.add(nm);
+  });
+  sessions.forEach((s) => {
+    if (s.subjectId) eligibleSubjectIds.add(s.subjectId.trim());
+    if (s.subjectName) eligibleSubjectNames.add(s.subjectName.trim().toLowerCase());
+  });
+
+  return {
+    currentUser,
+    studentProfile,
+    collegeId,
+    studentDeptId,
+    studentSem,
+    studentSec,
+    studentBatch,
+    subjects,
+    eligibleSubjectIds,
+    eligibleSubjectNames,
+    sessions,
+    timetable,
+    loading,
+  };
 }
 
 export function StudentDashboardPage() {
   const { currentUser, studentSem, studentSec, sessions, loading } = useStudentScheduleData();
   const navigate = useNavigate();
+  const [greetingNow, setGreetingNow] = useState(() => new Date());
+
+  useEffect(() => {
+    const refreshGreeting = () => setGreetingNow(new Date());
+    const id = window.setInterval(refreshGreeting, 60000);
+    window.addEventListener('focus', refreshGreeting);
+    return () => {
+      window.clearInterval(id);
+      window.removeEventListener('focus', refreshGreeting);
+    };
+  }, []);
+
   const detection = detectCurrentClass(sessions);
   const effectiveDay = getEffectiveAcademicDay();
   const todayClasses = sessions
     .filter((s) => (s.dayOfWeek || '').toLowerCase() === effectiveDay.toLowerCase())
     .sort((a, b) => parseTimeToMinutes(a.startTime) - parseTimeToMinutes(b.startTime));
 
+  const greetingHeading = formatTimeGreeting(currentUser?.name || 'Student', greetingNow);
+
   return (
     <DashboardLayout
-      title={`Welcome, ${currentUser?.name || 'Student'}`}
-      subtitle={`USN: ${currentUser?.usn || 'Pending'} • Semester ${studentSem} • Section ${studentSec} • ${currentUser?.collegeName || 'HKBK College of Engineering'}`}
+      title={greetingHeading}
+      subtitle={`Welcome back, ${currentUser?.name || 'Student'}! Here's your academic overview for today • Sem ${studentSem} Sec ${studentSec}`}
     >
       <div className="space-y-6">
         <div className="rounded-2xl bg-gradient-to-r from-campus-900 via-campus-800 to-campus-700 p-6 text-white shadow-lg flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -137,13 +211,14 @@ export function StudentDashboardPage() {
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-6 gap-3">
           {[
-            { label: 'Attendance & Academics', to: '/student/academics', icon: <ClipboardCheck size={18} /> },
+            { label: 'Attendance', to: '/student/attendance', icon: <ClipboardCheck size={18} /> },
+            { label: 'Overview', to: '/student/overview', icon: <BookOpen size={18} /> },
+            { label: 'Syllabus', to: '/student/syllabus', icon: <Layers size={18} /> },
             { label: 'Assignments', to: '/student/assignments', icon: <FileText size={18} /> },
-            { label: 'Online Quizzes', to: '/student/quizzes', icon: <Award size={18} /> },
-            { label: 'Exams & IA Schedule', to: '/student/exams', icon: <CalendarClock size={18} /> },
-            { label: 'Ask AI Assistant', to: '/student/assistant', icon: <Sparkles size={18} /> },
+            { label: 'Quizzes', to: '/student/quizzes', icon: <Award size={18} /> },
+            { label: 'Feedback & Support', to: '/feedback', icon: <Sparkles size={18} /> },
           ].map((c) => (
             <button
               key={c.to}
@@ -262,40 +337,46 @@ export function StudentTimetablePage() {
   );
 }
 
-export function StudentAcademicsPage() {
-  const { currentUser, collegeId, studentSem } = useStudentScheduleData();
+export function StudentAttendancePage() {
+  const { currentUser, collegeId, studentSem, studentSec } = useStudentScheduleData();
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
-  const [exams, setExams] = useState<Exam[]>([]);
 
   useEffect(() => {
-    fetchCollection<AttendanceRecord>(COLLECTIONS.ATTENDANCE, collegeId).then((all) =>
-      setRecords(
-        all.filter(
+    fetchCollection<AttendanceRecord>(COLLECTIONS.ATTENDANCE, collegeId).then((all) => {
+      const matched = all
+        .filter(
           (r) =>
             r.studentId === currentUser?.uid ||
             (currentUser?.usn && (r.usn === currentUser.usn || r.studentUsn === currentUser.usn))
         )
-      )
-    );
-    fetchCollection<Exam>(COLLECTIONS.EXAMS, collegeId).then(setExams);
+        .sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+      setRecords(matched);
+    });
   }, [collegeId, currentUser?.uid, currentUser?.usn]);
 
-  const bySubject = new Map<string, { present: number; total: number }>();
+  const bySubject = new Map<string, { present: number; absent: number; total: number }>();
   records.forEach((r) => {
     const sub = r.subjectName || 'Course';
-    const cur = bySubject.get(sub) || { present: 0, total: 0 };
+    const cur = bySubject.get(sub) || { present: 0, absent: 0, total: 0 };
     cur.total++;
-    if (r.present || r.status === 'PRESENT') cur.present++;
+    const isPresent = r.present || r.status === 'PRESENT';
+    if (isPresent) cur.present++;
+    else cur.absent++;
     bySubject.set(sub, cur);
   });
 
   const totalP = records.filter((r) => r.present || r.status === 'PRESENT').length;
+  const totalAbsent = records.length - totalP;
   const overallPct = records.length ? Math.round((totalP * 100) / records.length) : 0;
+  const overallStatus = records.length === 0 ? 'No Records' : overallPct >= 75 ? 'Eligible (Good)' : 'Low (< 75%)';
 
   return (
-    <DashboardLayout title="Student Academics & Attendance" subtitle={`Term 2026-27 • Semester ${studentSem}`}>
+    <DashboardLayout
+      title="Student Attendance"
+      subtitle={`Attendance summary, subject breakdown & date-wise history • Semester ${studentSem} Sec ${studentSec}`}
+    >
       <div className="space-y-5">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <p className="text-xs text-slate-500">Overall Attendance</p>
             <p className={`text-3xl font-extrabold mt-1 ${overallPct >= 75 ? 'text-emerald-700' : 'text-amber-600'}`}>
@@ -303,12 +384,22 @@ export function StudentAcademicsPage() {
             </p>
           </div>
           <div className="bg-white p-4 rounded-xl border border-slate-200">
-            <p className="text-xs text-slate-500">Classes Attended</p>
-            <p className="text-3xl font-extrabold text-campus-800 mt-1">{totalP} / {records.length}</p>
+            <p className="text-xs text-slate-500">Total Classes</p>
+            <p className="text-3xl font-extrabold text-slate-900 mt-1">{records.length}</p>
           </div>
           <div className="bg-white p-4 rounded-xl border border-slate-200">
-            <p className="text-xs text-slate-500">Scheduled Exams</p>
-            <p className="text-3xl font-extrabold text-indigo-700 mt-1">{exams.length}</p>
+            <p className="text-xs text-slate-500">Classes Attended</p>
+            <p className="text-3xl font-extrabold text-emerald-700 mt-1">{totalP}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Classes Absent</p>
+            <p className="text-3xl font-extrabold text-rose-600 mt-1">{totalAbsent}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Attendance Status</p>
+            <p className={`text-sm font-extrabold mt-2.5 ${overallPct >= 75 ? 'text-emerald-700' : 'text-amber-700'}`}>
+              {overallStatus}
+            </p>
           </div>
         </div>
 
@@ -317,20 +408,53 @@ export function StudentAcademicsPage() {
           {bySubject.size === 0 ? (
             <p className="text-xs text-slate-500">No attendance records logged for your account yet.</p>
           ) : (
-            Array.from(bySubject.entries()).map(([sub, st]) => {
-              const pct = Math.round((st.present * 100) / st.total);
-              return (
-                <div key={sub} className="space-y-1">
-                  <div className="flex justify-between text-xs font-bold">
-                    <span>{sub}</span>
-                    <span>{st.present}/{st.total} ({pct}%)</span>
+            <div className="space-y-3">
+              {Array.from(bySubject.entries()).map(([sub, st]) => {
+                const pct = Math.round((st.present * 100) / st.total);
+                return (
+                  <div key={sub} className="p-3 rounded-xl border border-slate-100 bg-slate-50/70 space-y-1.5">
+                    <div className="flex flex-wrap justify-between items-center gap-2 text-xs font-bold">
+                      <span className="text-slate-900">{sub}</span>
+                      <div className="flex items-center gap-3">
+                        <span className="text-slate-600">Total: {st.total} • Attended: {st.present} • Absent: {st.absent}</span>
+                        <span className={`px-2 py-0.5 rounded-full text-[10px] ${pct >= 75 ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'}`}>
+                          {pct}% ({pct >= 75 ? 'Regular' : 'Low'})
+                        </span>
+                      </div>
+                    </div>
+                    <div className="h-2 bg-slate-200 rounded-full overflow-hidden">
+                      <div className={`h-full ${pct >= 75 ? 'bg-emerald-600' : 'bg-amber-500'}`} style={{ width: `${pct}%` }} />
+                    </div>
                   </div>
-                  <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
-                    <div className={`h-full ${pct >= 75 ? 'bg-emerald-600' : 'bg-amber-500'}`} style={{ width: `${pct}%` }} />
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900">Date-Wise Attendance History ({records.length})</h3>
+          {records.length === 0 ? (
+            <p className="text-xs text-slate-500">No date-wise attendance history recorded yet.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
+              {records.map((rec, i) => {
+                const isPresent = rec.present || rec.status === 'PRESENT';
+                return (
+                  <div key={rec.id || i} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div>
+                      <p className="font-bold text-slate-900">{rec.subjectName}</p>
+                      <p className="text-[11px] text-slate-500">
+                        Date: {rec.date || 'Recorded'} {rec.teacherName ? `• By ${rec.teacherName}` : ''}
+                      </p>
+                    </div>
+                    <span className={`px-2.5 py-0.5 rounded-full font-bold text-[10px] ${isPresent ? 'bg-emerald-50 text-emerald-700' : 'bg-rose-50 text-rose-700'}`}>
+                      {isPresent ? 'PRESENT' : 'ABSENT'}
+                    </span>
                   </div>
-                </div>
-              );
-            })
+                );
+              })}
+            </div>
           )}
         </div>
       </div>
@@ -338,38 +462,178 @@ export function StudentAcademicsPage() {
   );
 }
 
-export function StudentSubjectsPage() {
-  const { collegeId, studentSem } = useStudentScheduleData();
-  const [subjects, setSubjects] = useState<Subject[]>([]);
+// Preserve route symbol compatibility while keeping attendance isolated
+export const StudentAcademicsPage = StudentAttendancePage;
 
-  useEffect(() => {
-    fetchCollection<Subject>(COLLECTIONS.SUBJECTS, collegeId).then((all) =>
-      setSubjects(all.filter((s) => !s.semester || s.semester === studentSem))
-    );
-  }, [collegeId, studentSem]);
+export function StudentOverviewPage() {
+  const { currentUser, studentProfile, studentSem, studentSec, subjects, sessions } = useStudentScheduleData();
+  const navigate = useNavigate();
 
   return (
-    <DashboardLayout title="My Semester Subjects" subtitle={`Curriculum courses for Semester ${studentSem}`}>
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {subjects.map((sub) => (
-          <div key={sub.id} className="bg-white p-5 rounded-2xl border border-slate-200">
-            <div className="flex justify-between">
-              <span className="px-2 py-0.5 rounded bg-slate-100 text-xs font-bold">{sub.code || sub.subjectCode}</span>
-              <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${sub.isLab ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-campus-800'}`}>
-                {sub.isLab ? 'LAB' : 'THEORY'}
-              </span>
-            </div>
-            <h3 className="text-sm font-bold text-slate-900 mt-2">{sub.name || sub.subjectName}</h3>
-            <p className="text-xs text-slate-500 mt-1">{sub.credits} Credits • {sub.weeklyHoursRequired} hrs/week</p>
+    <DashboardLayout
+      title="Academic Overview"
+      subtitle={`Enrolled Curriculum Summary • Semester ${studentSem} Section ${studentSec}`}
+    >
+      <div className="space-y-5">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="space-y-1">
+            <p className="text-slate-500 font-semibold">Student Identity</p>
+            <p className="text-base font-extrabold text-slate-900">{currentUser?.name}</p>
+            <p className="text-slate-600">Email: {currentUser?.email}</p>
+            <p className="text-slate-600">USN / Roll No: {studentProfile?.usn || currentUser?.usn || 'Assigned'}</p>
           </div>
-        ))}
+          <div className="space-y-1">
+            <p className="text-slate-500 font-semibold">Academic Enrollment</p>
+            <p className="text-base font-extrabold text-campus-800">{currentUser?.collegeName}</p>
+            <p className="text-slate-600">Department: {currentUser?.departmentName || 'Enrolled Department'}</p>
+            <p className="text-slate-600">Semester {studentSem} • Section {studentSec}</p>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Semester Subjects</p>
+            <p className="text-2xl font-extrabold text-campus-800 mt-1">{subjects.length}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200">
+            <p className="text-xs text-slate-500">Weekly Sessions</p>
+            <p className="text-2xl font-extrabold text-slate-900 mt-1">{sessions.length}</p>
+          </div>
+          <button onClick={() => navigate('/student/attendance')} className="bg-white p-4 rounded-xl border border-slate-200 hover:border-campus-600 text-left">
+            <p className="text-xs text-slate-500">Attendance</p>
+            <p className="text-xs font-bold text-campus-700 mt-2">Open Attendance →</p>
+          </button>
+          <button onClick={() => navigate('/student/coursework')} className="bg-white p-4 rounded-xl border border-slate-200 hover:border-campus-600 text-left">
+            <p className="text-xs text-slate-500">Course Work</p>
+            <p className="text-xs font-bold text-campus-700 mt-2">Open Course Work →</p>
+          </button>
+        </div>
       </div>
     </DashboardLayout>
   );
 }
 
+export function StudentSyllabusPage() {
+  const { collegeId, studentDeptId, studentSem, subjects } = useStudentScheduleData();
+  const [syllabi, setSyllabi] = useState<any[]>([]);
+
+  useEffect(() => {
+    fetchCollection<any>(COLLECTIONS.SYLLABI, collegeId).then((all) =>
+      setSyllabi(
+        all.filter(
+          (s) =>
+            (!s.semester || extractSemesterNumber(s.semester) === studentSem) &&
+            (!studentDeptId || !s.departmentId || s.departmentId === studentDeptId)
+        )
+      )
+    );
+  }, [collegeId, studentDeptId, studentSem]);
+
+  return (
+    <DashboardLayout
+      title="Syllabus & Curriculum"
+      subtitle={`Approved semester courses and module syllabus for Semester ${studentSem}`}
+    >
+      <div className="space-y-4">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {subjects.map((sub) => {
+            const matchedSyl = syllabi.find(
+              (sy) =>
+                sy.subjectId === sub.id ||
+                (sy.subjectName || '').toLowerCase() === (sub.name || sub.subjectName || '').toLowerCase()
+            );
+            return (
+              <div key={sub.id} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-2">
+                <div className="flex justify-between items-center">
+                  <span className="px-2 py-0.5 rounded bg-slate-100 text-[11px] font-bold">{sub.code || sub.subjectCode}</span>
+                  <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${sub.isLab ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-campus-800'}`}>
+                    {sub.isLab ? 'LAB' : 'THEORY'}
+                  </span>
+                </div>
+                <h3 className="text-sm font-extrabold text-slate-900">{sub.name || sub.subjectName}</h3>
+                <p className="text-xs text-slate-500">{sub.credits} Credits • {sub.weeklyHoursRequired} hrs/week</p>
+                {matchedSyl ? (
+                  <p className="text-xs text-slate-700 pt-2 border-t border-slate-100">
+                    {matchedSyl.description || matchedSyl.units || matchedSyl.modulesSummary || 'Syllabus modules published.'}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-slate-400 pt-2 border-t border-slate-100">
+                    Standard university curriculum units prescribed for Semester {studentSem}.
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function StudentCourseWorkPage() {
+  const { subjects, sessions, studentSem, studentSec } = useStudentScheduleData();
+  const navigate = useNavigate();
+
+  return (
+    <DashboardLayout
+      title="Course Work & Subjects"
+      subtitle={`Active coursework modules and schedule mapping for Semester ${studentSem} Section ${studentSec}`}
+    >
+      <div className="space-y-4">
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => navigate('/student/assignments')} className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold">
+            Open Section Assignments
+          </button>
+          <button onClick={() => navigate('/student/quizzes')} className="px-4 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">
+            Open Section Quizzes
+          </button>
+          <button onClick={() => navigate('/student/resources')} className="px-4 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold">
+            Open Study Resources
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {subjects.map((sub) => {
+            const subSessions = sessions.filter(
+              (s) =>
+                (s.subjectId && s.subjectId === sub.id) ||
+                (s.subjectName || '').toLowerCase() === (sub.name || sub.subjectName || '').toLowerCase()
+            );
+            const faculty = subSessions[0]?.teacherName || 'Assigned Faculty';
+            return (
+              <div key={sub.id} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-2">
+                <div className="flex justify-between">
+                  <span className="text-xs font-bold text-campus-700">{sub.code || sub.subjectCode}</span>
+                  <span className="text-xs font-semibold text-slate-500">{subSessions.length} weekly session(s)</span>
+                </div>
+                <h3 className="text-base font-extrabold text-slate-900">{sub.name || sub.subjectName}</h3>
+                <p className="text-xs text-slate-600">Instructor: {faculty}</p>
+                <p className="text-[11px] text-slate-500">{sub.credits} Credits • {sub.isLab ? 'Practical / Lab Coursework' : 'Lecture Coursework'}</p>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function StudentSubjectsPage() {
+  return <StudentSyllabusPage />;
+}
+
 export function StudentAssignmentsPage() {
-  const { currentUser, collegeId } = useStudentScheduleData();
+  const {
+    currentUser,
+    collegeId,
+    studentDeptId,
+    studentSem,
+    studentSec,
+    studentBatch,
+    eligibleSubjectIds,
+    eligibleSubjectNames,
+    loading,
+  } = useStudentScheduleData();
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [submissions, setSubmissions] = useState<Record<string, AssignmentSubmission>>({});
 
@@ -378,7 +642,18 @@ export function StudentAssignmentsPage() {
       fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, collegeId),
       fetchCollection<AssignmentSubmission>(COLLECTIONS.ASSIGNMENT_SUBMISSIONS),
     ]);
-    setAssignments(ass);
+    const filtered = ass.filter((a) =>
+      isStudentEligibleForAssessment(a, {
+        studentCollegeId: collegeId,
+        studentDeptId,
+        studentSem,
+        studentSec,
+        studentBatch,
+        eligibleSubjectIds,
+        eligibleSubjectNames,
+      })
+    );
+    setAssignments(filtered);
     const map: Record<string, AssignmentSubmission> = {};
     subs
       .filter((s) => s.studentUid === currentUser?.uid)
@@ -386,8 +661,8 @@ export function StudentAssignmentsPage() {
     setSubmissions(map);
   };
   useEffect(() => {
-    load();
-  }, [collegeId, currentUser?.uid]);
+    if (!loading) load();
+  }, [loading, collegeId, currentUser?.uid, studentDeptId, studentSem, studentSec, studentBatch]);
 
   const submitSolution = async (a: Assignment) => {
     if (!currentUser) return;
@@ -397,6 +672,7 @@ export function StudentAssignmentsPage() {
     await saveDocument(COLLECTIONS.ASSIGNMENT_SUBMISSIONS, id, {
       id,
       assignmentId: a.id,
+      collegeId,
       studentUid: currentUser.uid,
       studentName: currentUser.name,
       studentUsn: currentUser.usn || '',
@@ -408,39 +684,60 @@ export function StudentAssignmentsPage() {
   };
 
   return (
-    <DashboardLayout title="My Assignments" subtitle="Submit coursework solutions and check grades">
+    <DashboardLayout
+      title="My Assignments"
+      subtitle={`Coursework restricted to Semester ${studentSem} • Section ${studentSec}`}
+    >
       <div className="space-y-3">
-        {assignments.map((a) => {
-          const sub = submissions[a.id];
-          return (
-            <div key={a.id} className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div>
-                <h3 className="font-bold text-sm text-slate-900">{a.title} ({a.subjectName})</h3>
-                <p className="text-xs text-slate-500 mt-0.5">Due: {a.dueDateStr} • Max Marks: {a.maxMarks}</p>
-                {a.description && <p className="text-xs text-slate-600 mt-1">{a.description}</p>}
+        {assignments.length === 0 ? (
+          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+            No assignments published for Semester {studentSem} Section {studentSec}.
+          </div>
+        ) : (
+          assignments.map((a) => {
+            const sub = submissions[a.id];
+            return (
+              <div key={a.id} className="bg-white p-4 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <h3 className="font-bold text-sm text-slate-900">{a.title} ({a.subjectName})</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Sem {a.semester || studentSem} Sec {a.section || a.sectionName || studentSec} • Due: {a.dueDateStr} • Max Marks: {a.maxMarks}
+                  </p>
+                  {a.description && <p className="text-xs text-slate-600 mt-1">{a.description}</p>}
+                </div>
+                {sub ? (
+                  <span className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-bold">
+                    {sub.status === 'GRADED' ? `Graded: ${sub.marks}/${a.maxMarks}` : 'Submitted'}
+                  </span>
+                ) : (
+                  <button
+                    onClick={() => submitSolution(a)}
+                    className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold shrink-0"
+                  >
+                    Submit Solution
+                  </button>
+                )}
               </div>
-              {sub ? (
-                <span className="px-3 py-1.5 rounded-lg bg-emerald-50 text-emerald-800 text-xs font-bold">
-                  {sub.status === 'GRADED' ? `Graded: ${sub.marks}/${a.maxMarks}` : 'Submitted'}
-                </span>
-              ) : (
-                <button
-                  onClick={() => submitSolution(a)}
-                  className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold shrink-0"
-                >
-                  Submit Solution
-                </button>
-              )}
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
     </DashboardLayout>
   );
 }
 
 export function StudentQuizzesPage() {
-  const { currentUser, collegeId } = useStudentScheduleData();
+  const {
+    currentUser,
+    collegeId,
+    studentDeptId,
+    studentSem,
+    studentSec,
+    studentBatch,
+    eligibleSubjectIds,
+    eligibleSubjectNames,
+    loading,
+  } = useStudentScheduleData();
   const [quizzes, setQuizzes] = useState<Quiz[]>([]);
   const [attempts, setAttempts] = useState<Record<string, QuizAttempt>>({});
   const [activeQuiz, setActiveQuiz] = useState<Quiz | null>(null);
@@ -451,14 +748,25 @@ export function StudentQuizzesPage() {
       fetchCollection<Quiz>(COLLECTIONS.QUIZZES, collegeId),
       fetchCollection<QuizAttempt>(COLLECTIONS.QUIZ_ATTEMPTS),
     ]);
-    setQuizzes(qz);
+    const eligible = qz.filter((q) =>
+      isStudentEligibleForAssessment(q, {
+        studentCollegeId: collegeId,
+        studentDeptId,
+        studentSem,
+        studentSec,
+        studentBatch,
+        eligibleSubjectIds,
+        eligibleSubjectNames,
+      })
+    );
+    setQuizzes(eligible);
     const map: Record<string, QuizAttempt> = {};
     att.filter((a) => a.studentId === currentUser?.uid).forEach((a) => (map[a.quizId] = a));
     setAttempts(map);
   };
   useEffect(() => {
-    load();
-  }, [collegeId, currentUser?.uid]);
+    if (!loading) load();
+  }, [loading, collegeId, currentUser?.uid, studentDeptId, studentSem, studentSec, studentBatch]);
 
   const submitQuiz = async () => {
     if (!activeQuiz || !currentUser) return;
@@ -471,6 +779,7 @@ export function StudentQuizzesPage() {
     const id = `ATT_${activeQuiz.id}_${currentUser.uid}`;
     await saveDocument(COLLECTIONS.QUIZ_ATTEMPTS, id, {
       id,
+      collegeId,
       quizId: activeQuiz.id,
       quizTitle: activeQuiz.title,
       studentId: currentUser.uid,
@@ -485,7 +794,10 @@ export function StudentQuizzesPage() {
   };
 
   return (
-    <DashboardLayout title="Online Quizzes & Assessments" subtitle="Attempt published assessments">
+    <DashboardLayout
+      title="Online Quizzes & Assessments"
+      subtitle={`Assessments restricted to Semester ${studentSem} • Section ${studentSec}`}
+    >
       {activeQuiz ? (
         <div className="bg-white p-6 rounded-2xl border border-campus-200 space-y-5">
           <h3 className="text-lg font-bold text-slate-900">{activeQuiz.title}</h3>
@@ -514,7 +826,12 @@ export function StudentQuizzesPage() {
         </div>
       ) : (
         <div className="space-y-3">
-          {quizzes.map((q) => {
+          {quizzes.length === 0 ? (
+            <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+              No quizzes published for Semester {studentSem} Section {studentSec}.
+            </div>
+          ) : (
+            quizzes.map((q) => {
             const att = attempts[q.id];
             return (
               <div key={q.id} className="bg-white p-4 rounded-xl border border-slate-200 flex justify-between items-center">
@@ -537,7 +854,8 @@ export function StudentQuizzesPage() {
                 )}
               </div>
             );
-          })}
+          })
+          )}
         </div>
       )}
     </DashboardLayout>
@@ -545,11 +863,35 @@ export function StudentQuizzesPage() {
 }
 
 export function StudentResourcesPage() {
-  const { collegeId } = useStudentScheduleData();
+  const {
+    collegeId,
+    studentDeptId,
+    studentSem,
+    studentSec,
+    studentBatch,
+    eligibleSubjectIds,
+    eligibleSubjectNames,
+    loading,
+  } = useStudentScheduleData();
   const [resources, setResources] = useState<ResourceItem[]>([]);
   useEffect(() => {
-    fetchCollection<ResourceItem>(COLLECTIONS.RESOURCES, collegeId).then(setResources);
-  }, [collegeId]);
+    if (loading) return;
+    fetchCollection<ResourceItem>(COLLECTIONS.RESOURCES, collegeId).then((all) =>
+      setResources(
+        all.filter((r) =>
+          isStudentEligibleForAssessment(r, {
+            studentCollegeId: collegeId,
+            studentDeptId,
+            studentSem,
+            studentSec,
+            studentBatch,
+            eligibleSubjectIds,
+            eligibleSubjectNames,
+          })
+        )
+      )
+    );
+  }, [loading, collegeId, studentDeptId, studentSem, studentSec, studentBatch]);
 
   return (
     <DashboardLayout title="Study Resources & Materials" subtitle="Notes and slides uploaded by your faculty">

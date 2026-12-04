@@ -147,3 +147,24 @@ export function getWorkloadForDesignation(designation?: string): number {
   if (d === 'professor' || d.includes('professor') || d.includes('hod') || d.includes('principal')) return 10;
   return 14;
 }
+
+/**
+ * Dynamic time-based greeting using local clock:
+ * 5:00 AM - 11:59 AM  -> Good Morning
+ * 12:00 PM - 4:59 PM  -> Good Afternoon
+ * 5:00 PM - 8:59 PM   -> Good Evening
+ * 9:00 PM - 4:59 AM   -> Good Night
+ */
+export function getGreetingText(now: Date = new Date()): string {
+  const h = now.getHours();
+  if (h >= 5 && h < 12) return 'Good Morning';
+  if (h >= 12 && h < 17) return 'Good Afternoon';
+  if (h >= 17 && h < 21) return 'Good Evening';
+  return 'Good Night';
+}
+
+export function formatTimeGreeting(name?: string, now: Date = new Date()): string {
+  const cleanName = (name || '').trim();
+  const greet = getGreetingText(now);
+  return cleanName ? `${greet}, ${cleanName}!` : `${greet}!`;
+}
