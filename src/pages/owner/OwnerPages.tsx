@@ -5,10 +5,13 @@ import {
   BarChart3,
   Building2,
   CheckCircle2,
+  CreditCard,
+  GraduationCap,
   KeyRound,
   Plus,
   Radio,
   Search,
+  Send,
   ShieldCheck,
   Users,
   XCircle,
@@ -16,31 +19,117 @@ import {
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
-  deleteDocument,
   fetchAllCollection,
   saveDocument,
   updateDocument,
 } from '../../services/firestoreService';
-import { College, PlatformUpdate, Timetable, User } from '../../types/models';
+import {
+  formatDateTimeIst,
+  logOwnerAudit,
+  publishOwnerAnnouncement,
+  PublishAnnouncementInput,
+} from '../../services/platformService';
+import {
+  Announcement,
+  College,
+  CollegePayment,
+  CollegeRegistration,
+  Faculty,
+  OwnerAuditLog,
+  PlatformUpdate,
+  Student,
+  Timetable,
+  User,
+} from '../../types/models';
 import { DashboardLayout } from '../../components/Layout';
 
 export function OwnerDashboardPage() {
   const { currentUser } = useAuth();
   const navigate = useNavigate();
-  const [stats, setStats] = useState({ colleges: 0, users: 0, timetables: 0, owners: 0 });
+  const [stats, setStats] = useState({
+    colleges: 0,
+    admins: 0,
+    teachers: 0,
+    students: 0,
+    activeUsers: 0,
+    deactivatedUsers: 0,
+    pendingRegistrations: 0,
+    activeSubscriptions: 0,
+    pendingPayments: 0,
+    timetables: 0,
+    owners: 0,
+  });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     Promise.all([
       fetchAllCollection<College>(COLLECTIONS.COLLEGES),
       fetchAllCollection<User>(COLLECTIONS.USERS),
+      fetchAllCollection<Faculty>(COLLECTIONS.FACULTY),
+      fetchAllCollection<Student>(COLLECTIONS.STUDENTS),
       fetchAllCollection<Timetable>(COLLECTIONS.TIMETABLES),
       fetchAllCollection<any>(COLLECTIONS.OFFICIAL_OWNERS),
+      fetchAllCollection<CollegeRegistration>(COLLECTIONS.COLLEGE_REGISTRATIONS),
+      fetchAllCollection<CollegePayment>(COLLECTIONS.COLLEGE_PAYMENTS),
     ])
-      .then(([cols, users, tts, owners]) => {
+      .then(([cols, users, faculty, students, tts, owners, regs, payments]) => {
+        const adminsList = users.filter((u) => {
+          const r = (u.role || '').toUpperCase();
+          return r === 'COLLEGE_ADMIN' || r === 'ADMIN' || r === 'HOD';
+        });
+
+        // Deduplicate teachers & students across master collections + users collection
+        const teacherKeys = new Set<string>();
+        faculty.forEach((f) => teacherKeys.add((f.email || '').trim().toLowerCase() || f.id));
+        users
+          .filter((u) => (u.role || '').toUpperCase() === 'TEACHER')
+          .forEach((u) => teacherKeys.add((u.email || '').trim().toLowerCase() || u.uid));
+
+        const studentKeys = new Set<string>();
+        students.forEach((s) => studentKeys.add((s.email || '').trim().toLowerCase() || s.usn || s.id));
+        users
+          .filter((u) => (u.role || '').toUpperCase() === 'STUDENT')
+          .forEach((u) => studentKeys.add((u.email || '').trim().toLowerCase() || u.uid));
+
+        // Active vs Deactivated across users + master faculty/students
+        const activeKeys = new Set<string>();
+        const deactivatedKeys = new Set<string>();
+        const trackRecord = (rec: any, key: string) => {
+          const st = (rec?.accountStatus || rec?.status || '').toUpperCase();
+          if (rec?.active === false || st === 'DEACTIVATED' || st === 'ARCHIVED' || rec?.deleted) {
+            deactivatedKeys.add(key);
+          } else {
+            activeKeys.add(key);
+          }
+        };
+        users.forEach((u) => trackRecord(u, `U_${(u.email || u.uid).toLowerCase()}`));
+        faculty.forEach((f) => trackRecord(f, `F_${(f.email || f.id).toLowerCase()}`));
+        students.forEach((s) => trackRecord(s, `S_${(s.email || s.usn || s.id).toLowerCase()}`));
+
+        const pendingRegs = regs.filter(
+          (r) => r.paymentStatus === 'PAYMENT_PENDING' || r.paymentStatus === 'SUBMITTED_FOR_VERIFICATION'
+        ).length;
+        const pendingPays = payments.filter(
+          (p) => p.paymentStatus === 'PAYMENT_PENDING' || p.paymentStatus === 'SUBMITTED_FOR_VERIFICATION'
+        ).length;
+        const activeSubs = cols.filter(
+          (c) =>
+            c.active !== false &&
+            c.subscriptionStatus !== 'SUBSCRIPTION_EXPIRED' &&
+            c.subscriptionStatus !== 'REJECTED' &&
+            c.subscriptionStatus !== 'PAYMENT_PENDING'
+        ).length;
+
         setStats({
           colleges: cols.length,
-          users: users.length,
+          admins: adminsList.length,
+          teachers: teacherKeys.size,
+          students: studentKeys.size,
+          activeUsers: activeKeys.size,
+          deactivatedUsers: deactivatedKeys.size,
+          pendingRegistrations: pendingRegs,
+          activeSubscriptions: activeSubs,
+          pendingPayments: pendingPays,
           timetables: tts.length,
           owners: owners.length,
         });
@@ -48,7 +137,54 @@ export function OwnerDashboardPage() {
       .finally(() => setLoading(false));
   }, []);
 
+  const overviewStats = [
+    { label: 'Total Registered Colleges', val: stats.colleges, color: 'text-campus-800', to: '/owner/colleges' },
+    { label: 'Total Admins', val: stats.admins, color: 'text-indigo-700', to: '/owner/admins' },
+    { label: 'Total Teachers', val: stats.teachers, color: 'text-blue-700', to: '/owner/teachers' },
+    { label: 'Total Students', val: stats.students, color: 'text-emerald-700', to: '/owner/students' },
+    { label: 'Active Users', val: stats.activeUsers, color: 'text-teal-700', to: '/owner/admins' },
+    { label: 'Deactivated Users', val: stats.deactivatedUsers, color: 'text-amber-700', to: '/owner/admins' },
+    { label: 'Pending Registrations', val: stats.pendingRegistrations, color: 'text-orange-700', to: '/owner/payments' },
+    { label: 'Active College Subscriptions', val: stats.activeSubscriptions, color: 'text-emerald-800', to: '/owner/payments' },
+    { label: 'Pending Payments', val: stats.pendingPayments, color: 'text-rose-700', to: '/owner/payments' },
+  ];
+
   const cards = [
+    {
+      title: 'Broadcast & Global Announcements',
+      desc: 'Publish targeted or all-college announcements with unread tracking across Web & Android.',
+      to: '/owner/updates',
+      icon: <Radio className="text-emerald-700" size={24} />,
+      stat: 'All Colleges & Roles',
+    },
+    {
+      title: 'Payments & College Subscriptions',
+      desc: 'Verify QR/UPI/Card payments, upload QR scanner, manage plans & activate colleges.',
+      to: '/owner/payments',
+      icon: <CreditCard className="text-indigo-700" size={24} />,
+      stat: `${stats.pendingPayments} Pending`,
+    },
+    {
+      title: 'College Admin Management',
+      desc: 'Inspect, edit, deactivate, reactivate, or safely archive College Admin accounts.',
+      to: '/owner/admins',
+      icon: <ShieldCheck className="text-campus-700" size={24} />,
+      stat: `${stats.admins} Admins`,
+    },
+    {
+      title: 'Teacher / Faculty Management',
+      desc: 'Manage registered faculty separately across all tenants with status controls.',
+      to: '/owner/teachers',
+      icon: <Users className="text-blue-700" size={24} />,
+      stat: `${stats.teachers} Teachers`,
+    },
+    {
+      title: 'Student Account Management',
+      desc: 'Browse & govern registered students by college, USN, semester & account status.',
+      to: '/owner/students',
+      icon: <GraduationCap className="text-teal-700" size={24} />,
+      stat: `${stats.students} Students`,
+    },
     {
       title: 'Tenant / College Management',
       desc: 'Add, activate, deactivate, and audit multi-tenant institutions.',
@@ -60,29 +196,22 @@ export function OwnerDashboardPage() {
       title: 'Official Owner Access Control',
       desc: 'Authorize or revoke co-owners with governance privileges.',
       to: '/owner/access',
-      icon: <KeyRound className="text-indigo-700" size={24} />,
-      stat: `${stats.owners} Authorized Owners`,
-    },
-    {
-      title: 'Platform Updates & Logs',
-      desc: 'Publish official release notes and announcements across tenants.',
-      to: '/owner/updates',
-      icon: <Radio className="text-emerald-700" size={24} />,
-      stat: 'Changelog Feed',
+      icon: <KeyRound className="text-amber-700" size={24} />,
+      stat: `${stats.owners} Owners`,
     },
     {
       title: 'Cross-Tenant Analytics',
       desc: 'Monitor total users, role distribution, and AI scheduling volume.',
       to: '/owner/analytics',
-      icon: <BarChart3 className="text-amber-700" size={24} />,
-      stat: `${stats.users} Users • ${stats.timetables} Timetables`,
+      icon: <BarChart3 className="text-purple-700" size={24} />,
+      stat: `${stats.timetables} Timetables`,
     },
     {
-      title: 'System Governance & Health',
-      desc: 'Verify Firebase Auth, Cloud Firestore reachability, and security posture.',
+      title: 'System Governance & Audit Logs',
+      desc: 'Inspect Firebase connectivity and full Owner action audit logs.',
       to: '/owner/governance',
-      icon: <ShieldCheck className="text-teal-700" size={24} />,
-      stat: 'Security & Diagnostics',
+      icon: <Activity className="text-rose-700" size={24} />,
+      stat: 'Security & Audit',
     },
   ];
 
@@ -93,30 +222,27 @@ export function OwnerDashboardPage() {
     >
       <div className="space-y-6">
         <div className="rounded-2xl bg-gradient-to-r from-campus-900 via-campus-800 to-campus-700 p-6 text-white shadow-lg">
-          <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
-            <div>
-              <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-blue-100">
-                GLOBAL SYSTEM OWNER
-              </span>
-              <h2 className="text-2xl font-extrabold mt-2">Platform Command Center</h2>
-              <p className="text-xs text-blue-100 mt-1 max-w-2xl">
-                Real-time multi-tenant oversight across all registered colleges, administrators, faculty, students, and generated timetables.
-              </p>
-            </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-              {[
-                { label: 'Colleges', val: stats.colleges },
-                { label: 'Total Users', val: stats.users },
-                { label: 'Timetables', val: stats.timetables },
-                { label: 'Owners', val: stats.owners },
-              ].map((s) => (
-                <div key={s.label} className="bg-white/10 backdrop-blur rounded-xl px-4 py-2.5 border border-white/15">
-                  <div className="text-xl font-extrabold">{loading ? '...' : s.val}</div>
-                  <div className="text-[11px] text-blue-200">{s.label}</div>
-                </div>
-              ))}
-            </div>
-          </div>
+          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-blue-100">
+            GLOBAL SYSTEM OWNER
+          </span>
+          <h2 className="text-2xl font-extrabold mt-2">Platform Command Center &amp; Registration Overview</h2>
+          <p className="text-xs text-blue-100 mt-1 max-w-3xl">
+            Live Firebase telemetry across all registered colleges, administrators, faculty, students, subscriptions, and payment verifications.
+          </p>
+        </div>
+
+        {/* Registration Overview */}
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+          {overviewStats.map((st) => (
+            <button
+              key={st.label}
+              onClick={() => navigate(st.to)}
+              className="text-left bg-white p-4 rounded-2xl border border-slate-200 hover:border-campus-400 hover:shadow-sm transition-all"
+            >
+              <p className="text-[11px] font-semibold text-slate-500">{st.label}</p>
+              <p className={`text-2xl font-extrabold mt-1 ${st.color}`}>{loading ? '...' : st.val}</p>
+            </button>
+          ))}
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -145,6 +271,7 @@ export function OwnerDashboardPage() {
 }
 
 export function CollegeManagementPage() {
+  const { currentUser } = useAuth();
   const [colleges, setColleges] = useState<College[]>([]);
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ACTIVE' | 'INACTIVE'>('ALL');
@@ -177,8 +304,20 @@ export function CollegeManagementPage() {
         contactEmail: form.contactEmail.trim(),
         contactPhone: form.contactPhone.trim(),
         active: true,
+        subscriptionStatus: 'COLLEGE_ACTIVE',
         createdAt: Date.now(),
       });
+      if (currentUser) {
+        await logOwnerAudit({
+          action: 'CREATE_COLLEGE',
+          actorUid: currentUser.uid,
+          actorEmail: currentUser.email,
+          targetType: COLLECTIONS.COLLEGES,
+          targetId: id,
+          targetLabel: form.name.trim(),
+          details: `Created active college tenant ${form.name.trim()} (${form.code.trim().toUpperCase()})`,
+        });
+      }
       setForm({ name: '', code: '', address: '', contactEmail: '', contactPhone: '' });
       load();
     } finally {
@@ -187,7 +326,22 @@ export function CollegeManagementPage() {
   };
 
   const toggleStatus = async (c: College) => {
-    await updateDocument(COLLECTIONS.COLLEGES, c.id, { active: !c.active });
+    const nextActive = !c.active;
+    await updateDocument(COLLECTIONS.COLLEGES, c.id, {
+      active: nextActive,
+      subscriptionStatus: nextActive ? 'COLLEGE_ACTIVE' : 'SUBSCRIPTION_EXPIRED',
+    });
+    if (currentUser) {
+      await logOwnerAudit({
+        action: nextActive ? 'ACTIVATE_COLLEGE' : 'DEACTIVATE_COLLEGE',
+        actorUid: currentUser.uid,
+        actorEmail: currentUser.email,
+        targetType: COLLECTIONS.COLLEGES,
+        targetId: c.id,
+        targetLabel: c.name,
+        details: `Set college active=${nextActive}`,
+      });
+    }
     load();
   };
 
@@ -212,48 +366,12 @@ export function CollegeManagementPage() {
           <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
             <Plus size={16} className="text-campus-700" /> Register New College
           </h3>
-          <input
-            type="text"
-            placeholder="College Name *"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="text"
-            placeholder="College Code (e.g. HKBKCE) *"
-            value={form.code}
-            onChange={(e) => setForm({ ...form, code: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="text"
-            placeholder="Campus Address"
-            value={form.address}
-            onChange={(e) => setForm({ ...form, address: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-          />
-          <input
-            type="email"
-            placeholder="Contact Email"
-            value={form.contactEmail}
-            onChange={(e) => setForm({ ...form, contactEmail: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-          />
-          <input
-            type="tel"
-            placeholder="Contact Phone"
-            value={form.contactPhone}
-            onChange={(e) => setForm({ ...form, contactPhone: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-          />
-          <button
-            type="submit"
-            disabled={saving}
-            className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold"
-          >
+          <input type="text" placeholder="College Name *" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
+          <input type="text" placeholder="College Code (e.g. HKBKCE) *" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value })} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
+          <input type="text" placeholder="Campus Address" value={form.address} onChange={(e) => setForm({ ...form, address: e.target.value })} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
+          <input type="email" placeholder="Contact Email" value={form.contactEmail} onChange={(e) => setForm({ ...form, contactEmail: e.target.value })} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
+          <input type="tel" placeholder="Contact Phone" value={form.contactPhone} onChange={(e) => setForm({ ...form, contactPhone: e.target.value })} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" />
+          <button type="submit" disabled={saving} className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold">
             {saving ? 'Saving College...' : 'Save College Tenant'}
           </button>
         </form>
@@ -262,19 +380,9 @@ export function CollegeManagementPage() {
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="relative flex-1 min-w-[200px]">
               <Search size={15} className="absolute left-3 top-2.5 text-slate-400" />
-              <input
-                type="text"
-                placeholder="Search by college name, code, address..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg"
-              />
+              <input type="text" placeholder="Search by college name, code, address..." value={search} onChange={(e) => setSearch(e.target.value)} className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-lg" />
             </div>
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value as any)}
-              className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
-            >
+            <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value as any)} className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white">
               <option value="ALL">All Statuses</option>
               <option value="ACTIVE">Active Colleges</option>
               <option value="INACTIVE">Inactive Colleges</option>
@@ -290,18 +398,17 @@ export function CollegeManagementPage() {
               {filtered.map((c) => (
                 <div key={c.id} className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="text-sm font-bold text-slate-900">{c.name}</span>
-                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-campus-800">
-                        {c.code}
-                      </span>
-                      <span
-                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          c.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'
-                        }`}
-                      >
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-50 text-campus-800">{c.code}</span>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${c.active ? 'bg-emerald-50 text-emerald-700' : 'bg-red-50 text-red-700'}`}>
                         {c.active ? 'ACTIVE' : 'INACTIVE'}
                       </span>
+                      {c.subscriptionStatus && (
+                        <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-600">
+                          {c.subscriptionStatus}
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs text-slate-500 mt-0.5">{c.address || 'No address'} • ID: {c.id}</p>
                     {(c.contactEmail || c.contactPhone) && (
@@ -348,10 +455,6 @@ export function OwnerAccessManagementPage() {
     e.preventDefault();
     const cleanEmail = email.trim().toLowerCase();
     if (!name.trim() || !cleanEmail.includes('@')) return;
-    if (cleanEmail === 'mohammadkaif7795@gmail.com') {
-      setMsg('Primary Official Owner is already authorized.');
-      return;
-    }
     if (owners.some((o) => (o.email || '').toLowerCase() === cleanEmail)) {
       setMsg('This email is already in the Owner Access list.');
       return;
@@ -380,22 +483,8 @@ export function OwnerAccessManagementPage() {
         <form onSubmit={handleAdd} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
           <h3 className="text-sm font-bold text-slate-900">Authorize New Official Owner</h3>
           {msg && <p className="text-xs p-2.5 rounded-lg bg-blue-50 text-campus-800">{msg}</p>}
-          <input
-            type="text"
-            placeholder="Owner Full Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="email"
-            placeholder="Owner Firebase Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
+          <input type="text" placeholder="Owner Full Name" value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
+          <input type="email" placeholder="Owner Firebase Email" value={email} onChange={(e) => setEmail(e.target.value)} className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg" required />
           <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-800 text-white text-xs font-bold">
             Add Official Owner
           </button>
@@ -433,14 +522,45 @@ export function OwnerAccessManagementPage() {
   );
 }
 
+const AUDIENCE_PRESET_ROLES: Record<PublishAnnouncementInput['audiencePreset'], string[]> = {
+  ALL_USERS: ['COLLEGE_ADMIN', 'TEACHER', 'STUDENT'],
+  ALL_ADMINS: ['COLLEGE_ADMIN'],
+  ALL_TEACHERS: ['TEACHER'],
+  ALL_STUDENTS: ['STUDENT'],
+  ADMINS_AND_TEACHERS: ['COLLEGE_ADMIN', 'TEACHER'],
+  TEACHERS_AND_STUDENTS: ['TEACHER', 'STUDENT'],
+  CUSTOM: [],
+};
+
 export function PlatformUpdatesPage() {
+  const { currentUser } = useAuth();
+  const [colleges, setColleges] = useState<College[]>([]);
+  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [updates, setUpdates] = useState<PlatformUpdate[]>([]);
-  const [form, setForm] = useState({ title: '', version: '2.0.0', releaseNotes: '' });
+
+  const [title, setTitle] = useState('');
+  const [message, setMessage] = useState('');
+  const [category, setCategory] = useState<'GENERAL' | 'IMPORTANT' | 'URGENT' | 'FEATURE' | 'MAINTENANCE'>('IMPORTANT');
+  const [audienceScope, setAudienceScope] = useState<'ALL_COLLEGES' | 'SPECIFIC_COLLEGE'>('ALL_COLLEGES');
+  const [targetCollegeId, setTargetCollegeId] = useState('');
+  const [audiencePreset, setAudiencePreset] = useState<PublishAnnouncementInput['audiencePreset']>('ALL_USERS');
+  const [customEmailsRaw, setCustomEmailsRaw] = useState('');
+  const [version, setVersion] = useState('2.1.0');
+  const [alsoChangelog, setAlsoChangelog] = useState(true);
+  const [publishing, setPublishing] = useState(false);
+  const [statusBanner, setStatusBanner] = useState('');
 
   const load = () => {
-    fetchAllCollection<PlatformUpdate>(COLLECTIONS.PLATFORM_UPDATES).then((list) =>
-      setUpdates(list.sort((a, b) => Number(b.timestamp || 0) - Number(a.timestamp || 0)))
-    );
+    Promise.all([
+      fetchAllCollection<College>(COLLECTIONS.COLLEGES),
+      fetchAllCollection<Announcement>(COLLECTIONS.ANNOUNCEMENTS),
+      fetchAllCollection<PlatformUpdate>(COLLECTIONS.PLATFORM_UPDATES),
+    ]).then(([cols, anns, upds]) => {
+      setColleges(cols);
+      if (cols.length > 0 && !targetCollegeId) setTargetCollegeId(cols[0].id);
+      setAnnouncements(anns.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setUpdates(upds.sort((a, b) => Number(b.createdAt || b.timestamp || 0) - Number(a.createdAt || a.timestamp || 0)));
+    });
   };
   useEffect(() => {
     load();
@@ -448,71 +568,230 @@ export function PlatformUpdatesPage() {
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
-    const id = `UPD_${Date.now()}`;
-    await saveDocument(COLLECTIONS.PLATFORM_UPDATES, id, {
-      id,
-      title: form.title.trim(),
-      version: form.version.trim(),
-      releaseNotes: form.releaseNotes.trim(),
-      timestamp: Date.now(),
-    });
-    setForm({ title: '', version: '2.0.0', releaseNotes: '' });
-    load();
+    if (!currentUser || !title.trim() || !message.trim()) return;
+    setPublishing(true);
+    setStatusBanner('');
+    try {
+      const selectedCol = colleges.find((c) => c.id === targetCollegeId);
+      const customEmails =
+        audiencePreset === 'CUSTOM'
+          ? customEmailsRaw.split(/[\s,;]+/).map((s) => s.trim().toLowerCase()).filter(Boolean)
+          : [];
+      const res = await publishOwnerAnnouncement({
+        title,
+        message,
+        category,
+        audienceScope,
+        targetCollegeId: audienceScope === 'SPECIFIC_COLLEGE' ? targetCollegeId : undefined,
+        targetCollegeName: audienceScope === 'SPECIFIC_COLLEGE' ? selectedCol?.name : 'All Active Colleges',
+        audiencePreset,
+        targetRoles: AUDIENCE_PRESET_ROLES[audiencePreset],
+        customEmails,
+        version,
+        alsoPublishChangelog: alsoChangelog,
+        ownerUser: currentUser,
+      });
+      setTitle('');
+      setMessage('');
+      setCustomEmailsRaw('');
+      setStatusBanner(
+        `Announcement ${res.announcementId} published and delivered to ${res.deliveredCollegeCount} college(s) (Admins, Teachers & Students synced on Web & Android).`
+      );
+      load();
+    } finally {
+      setPublishing(false);
+    }
   };
 
   return (
-    <DashboardLayout title="Platform Updates & Changelog" subtitle="Broadcast official platform release updates">
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <form onSubmit={handlePublish} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
-          <h3 className="text-sm font-bold text-slate-900">Publish Update</h3>
-          <input
-            type="text"
-            placeholder="Update Title *"
-            value={form.title}
-            onChange={(e) => setForm({ ...form, title: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <input
-            type="text"
-            placeholder="Version (e.g. 2.1.0)"
-            value={form.version}
-            onChange={(e) => setForm({ ...form, version: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <textarea
-            rows={4}
-            placeholder="Release notes..."
-            value={form.releaseNotes}
-            onChange={(e) => setForm({ ...form, releaseNotes: e.target.value })}
-            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
-            required
-          />
-          <button type="submit" className="w-full py-2.5 rounded-xl bg-campus-700 text-white text-xs font-bold">
-            Publish Platform Update
-          </button>
-        </form>
+    <DashboardLayout
+      title="Owner Announcements & Broadcast Center"
+      subtitle="Publish multi-college announcements, urgent notices & release updates to Admins, Teachers & Students"
+    >
+      <div className="space-y-6">
+        {statusBanner && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">
+            {statusBanner}
+          </div>
+        )}
 
-        <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
-          <h3 className="text-sm font-bold text-slate-900">Published Update History ({updates.length})</h3>
-          {updates.length === 0 ? (
-            <p className="text-xs text-slate-500">No platform updates published yet.</p>
-          ) : (
-            <div className="space-y-3">
-              {updates.map((u) => (
-                <div key={u.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60">
-                  <div className="flex items-center justify-between">
-                    <span className="text-sm font-bold text-slate-900">{u.title}</span>
-                    <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-campus-800">
-                      v{u.version}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-600 mt-1.5 whitespace-pre-wrap">{u.releaseNotes}</p>
-                </div>
-              ))}
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          <form onSubmit={handlePublish} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Send size={15} className="text-campus-700" /> Publish Owner Announcement
+            </h3>
+            <input
+              type="text"
+              placeholder="Announcement Title *"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              required
+            />
+
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">Category / Priority</label>
+                <select
+                  value={category}
+                  onChange={(e) => setCategory(e.target.value as any)}
+                  className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="GENERAL">General Notice</option>
+                  <option value="IMPORTANT">Important</option>
+                  <option value="URGENT">Urgent Alert</option>
+                  <option value="FEATURE">New Feature</option>
+                  <option value="MAINTENANCE">Maintenance</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">College Scope</label>
+                <select
+                  value={audienceScope}
+                  onChange={(e) => setAudienceScope(e.target.value as any)}
+                  className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  <option value="ALL_COLLEGES">All Active Colleges</option>
+                  <option value="SPECIFIC_COLLEGE">Specific College</option>
+                </select>
+              </div>
             </div>
-          )}
+
+            {audienceScope === 'SPECIFIC_COLLEGE' && (
+              <div>
+                <label className="block text-[10px] font-bold text-slate-500 mb-1">Select Target College</label>
+                <select
+                  value={targetCollegeId}
+                  onChange={(e) => setTargetCollegeId(e.target.value)}
+                  className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                >
+                  {colleges.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({c.code})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-[10px] font-bold text-slate-500 mb-1">Target Audience</label>
+              <select
+                value={audiencePreset}
+                onChange={(e) => setAudiencePreset(e.target.value as any)}
+                className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="ALL_USERS">All Users (Admins + Teachers + Students)</option>
+                <option value="ALL_ADMINS">All College Admins Only</option>
+                <option value="ALL_TEACHERS">All Teachers / Faculty Only</option>
+                <option value="ALL_STUDENTS">All Students Only</option>
+                <option value="ADMINS_AND_TEACHERS">Admins + Teachers</option>
+                <option value="TEACHERS_AND_STUDENTS">Teachers + Students</option>
+                <option value="CUSTOM">Custom Audience (Email List)</option>
+              </select>
+            </div>
+
+            {audiencePreset === 'CUSTOM' && (
+              <textarea
+                rows={2}
+                placeholder="Comma-separated recipient emails (e.g. admin@nhce.edu, pushpamohan.cs@hkbk.edu.in)"
+                value={customEmailsRaw}
+                onChange={(e) => setCustomEmailsRaw(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                required
+              />
+            )}
+
+            <textarea
+              rows={5}
+              placeholder="Complete announcement description..."
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              required
+            />
+
+            <div className="flex items-center justify-between gap-2 pt-1">
+              <label className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={alsoChangelog}
+                  onChange={(e) => setAlsoChangelog(e.target.checked)}
+                />
+                Sync to Platform Updates
+              </label>
+              <input
+                type="text"
+                value={version}
+                onChange={(e) => setVersion(e.target.value)}
+                placeholder="v2.1"
+                className="w-20 px-2 py-1 text-xs border border-slate-300 rounded-lg"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={publishing}
+              className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold disabled:opacity-60"
+            >
+              {publishing ? 'Delivering Broadcast...' : 'Publish Announcement to Recipients'}
+            </button>
+          </form>
+
+          <div className="lg:col-span-2 space-y-6">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Delivered Owner Announcements ({announcements.length})
+              </h3>
+              {announcements.length === 0 ? (
+                <p className="text-xs text-slate-500">No announcements published from Owner Console yet.</p>
+              ) : (
+                <div className="space-y-3">
+                  {announcements.map((a) => (
+                    <div key={a.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/60">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-sm font-bold text-slate-900">{a.title}</span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800">
+                            {a.category}
+                          </span>
+                          <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-blue-50 text-campus-800">
+                            {a.targetCollegeName || a.audienceScope} • {a.audiencePreset}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 mt-1.5 whitespace-pre-wrap">{a.message}</p>
+                      <p className="text-[10px] text-slate-400 mt-2">
+                        {formatDateTimeIst(a.createdAt)} • Roles: {(a.targetRoles || []).join(', ')}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">
+                Cross-Platform Update Changelog ({updates.length})
+              </h3>
+              <div className="space-y-2.5">
+                {updates.map((u) => (
+                  <div key={u.id} className="p-3.5 rounded-xl border border-slate-200 bg-white">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-slate-900">{u.title}</span>
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-campus-800">
+                        v{u.version} • {u.audience || 'All'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap">{u.releaseNotes}</p>
+                    <p className="text-[10px] text-slate-400 mt-1.5">
+                      {formatDateTimeIst(u.createdAt || u.timestamp)}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
     </DashboardLayout>
@@ -569,9 +848,7 @@ export function OwnerAnalyticsPage() {
                 <div key={role}>
                   <div className="flex justify-between text-xs font-semibold mb-1">
                     <span>{role}</span>
-                    <span>
-                      {cnt} ({pct}%)
-                    </span>
+                    <span>{cnt} ({pct}%)</span>
                   </div>
                   <div className="h-2.5 bg-slate-100 rounded-full overflow-hidden">
                     <div className="h-full bg-campus-700 rounded-full" style={{ width: `${pct}%` }} />
@@ -589,15 +866,19 @@ export function OwnerAnalyticsPage() {
 export function SystemGovernancePage() {
   const { firebaseUser, currentUser } = useAuth();
   const [checks, setChecks] = useState<{ label: string; ok: boolean; detail: string }[]>([]);
+  const [auditLogs, setAuditLogs] = useState<OwnerAuditLog[]>([]);
 
   useEffect(() => {
     const colChecks = [
       COLLECTIONS.COLLEGES,
       COLLECTIONS.USERS,
+      COLLECTIONS.ANNOUNCEMENTS,
+      COLLECTIONS.NOTIFICATIONS,
       COLLECTIONS.PLATFORM_UPDATES,
-      COLLECTIONS.TIMETABLES,
-      COLLECTIONS.FACULTY,
-      COLLECTIONS.STUDENTS,
+      COLLECTIONS.COLLEGE_REGISTRATIONS,
+      COLLECTIONS.COLLEGE_PAYMENTS,
+      COLLECTIONS.SUBSCRIPTION_PLANS,
+      COLLECTIONS.OWNER_AUDIT_LOGS,
     ];
     Promise.all(
       colChecks.map(async (c) => {
@@ -623,23 +904,50 @@ export function SystemGovernancePage() {
         ...res,
       ]);
     });
+
+    fetchAllCollection<OwnerAuditLog>(COLLECTIONS.OWNER_AUDIT_LOGS).then((logs) =>
+      setAuditLogs(logs.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)))
+    );
   }, [firebaseUser, currentUser]);
 
   return (
-    <DashboardLayout title="System Governance & Diagnostics" subtitle="Live platform services health verification">
-      <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-3">
-        <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 mb-2">
-          <Activity size={17} className="text-campus-700" /> Live Service Diagnostics
-        </h3>
-        {checks.map((ch) => (
-          <div key={ch.label} className="p-3 rounded-xl border border-slate-100 bg-slate-50 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              {ch.ok ? <CheckCircle2 size={18} className="text-emerald-600" /> : <XCircle size={18} className="text-red-600" />}
-              <span className="text-xs font-bold text-slate-800">{ch.label}</span>
+    <DashboardLayout title="System Governance & Audit Logs" subtitle="Live platform diagnostics & immutable Owner action logs">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2 mb-2">
+            <Activity size={17} className="text-campus-700" /> Live Service Diagnostics
+          </h3>
+          {checks.map((ch) => (
+            <div key={ch.label} className="p-3 rounded-xl border border-slate-100 bg-slate-50 flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                {ch.ok ? <CheckCircle2 size={18} className="text-emerald-600" /> : <XCircle size={18} className="text-red-600" />}
+                <span className="text-xs font-bold text-slate-800">{ch.label}</span>
+              </div>
+              <span className={`text-xs font-semibold ${ch.ok ? 'text-emerald-700' : 'text-red-700'}`}>{ch.detail}</span>
             </div>
-            <span className={`text-xs font-semibold ${ch.ok ? 'text-emerald-700' : 'text-red-700'}`}>{ch.detail}</span>
-          </div>
-        ))}
+          ))}
+        </div>
+
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-3">
+          <h3 className="text-sm font-bold text-slate-900">Owner Action Audit Log ({auditLogs.length})</h3>
+          {auditLogs.length === 0 ? (
+            <p className="text-xs text-slate-500">No owner audit events logged yet.</p>
+          ) : (
+            <div className="space-y-2.5 max-h-[520px] overflow-y-auto pr-1">
+              {auditLogs.slice(0, 50).map((log) => (
+                <div key={log.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 text-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-campus-800">{log.action}</span>
+                    <span className="text-[10px] text-slate-400">{formatDateTimeIst(log.createdAt)}</span>
+                  </div>
+                  <p className="font-semibold text-slate-800 mt-1">{log.targetLabel || log.targetId}</p>
+                  <p className="text-[11px] text-slate-600 mt-0.5">{log.details}</p>
+                  <p className="text-[10px] text-slate-400 mt-1">Actor: {log.actorEmail}</p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </DashboardLayout>
   );

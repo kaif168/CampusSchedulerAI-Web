@@ -1,6 +1,12 @@
 import { initializeApp, getApps, getApp, FirebaseApp } from 'firebase/app';
 import { getAuth, Auth } from 'firebase/auth';
-import { getFirestore, Firestore } from 'firebase/firestore';
+import {
+  getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  Firestore,
+} from 'firebase/firestore';
 import { getStorage, FirebaseStorage } from 'firebase/storage';
 import { getFunctions, Functions } from 'firebase/functions';
 
@@ -18,7 +24,16 @@ export const firebaseConfig = {
 
 export const app: FirebaseApp = getApps().length ? getApp() : initializeApp(firebaseConfig);
 export const auth: Auth = getAuth(app);
-export const db: Firestore = getFirestore(app);
+
+let dbInstance: Firestore;
+try {
+  dbInstance = initializeFirestore(app, {
+    localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+  });
+} catch {
+  dbInstance = getFirestore(app);
+}
+export const db: Firestore = dbInstance;
 export const storage: FirebaseStorage = getStorage(app);
 export const functions: Functions = getFunctions(app);
 
@@ -68,4 +83,12 @@ export const COLLECTIONS = {
   USER_INVITATIONS: "user_invitations",
   SYLLABI: "syllabi",
   SCHEDULES: "schedules",
+  ANNOUNCEMENTS: "announcements",
+  USER_NOTIFICATIONS: "userNotifications",
+  COLLEGE_REGISTRATIONS: "collegeRegistrations",
+  COLLEGE_PAYMENTS: "collegePayments",
+  SUBSCRIPTION_PLANS: "subscriptionPlans",
+  SUBSCRIPTION_RECORDS: "subscriptionRecords",
+  PLATFORM_CONFIG: "platformConfig",
+  OWNER_AUDIT_LOGS: "ownerAuditLogs",
 } as const;

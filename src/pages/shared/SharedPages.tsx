@@ -1,16 +1,34 @@
 import React, { useEffect, useState } from 'react';
-import { Bell, HelpCircle, MessageSquare, Send, Settings, Sparkles, UserCheck } from 'lucide-react';
+import {
+  AlertTriangle,
+  Bell,
+  CheckCheck,
+  CheckCircle2,
+  HelpCircle,
+  MessageSquare,
+  Send,
+  Settings,
+  Sparkles,
+  UserCheck,
+  X,
+} from 'lucide-react';
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { answerChatbotQuery } from '../../engine/academicEngines';
 import { fetchCollection, saveDocument } from '../../services/firestoreService';
+import {
+  fetchUserNotifications,
+  formatDateTimeIst,
+  HydratedNotification,
+  markAllNotificationsRead,
+  markNotificationRead,
+} from '../../services/platformService';
 import {
   AttendanceRecord,
   ClassSession,
   DiscussionPost,
   Exam,
   LeaveRequest,
-  NotificationItem,
   ProfileChangeRequest,
   ReminderItem,
   Student,
@@ -130,39 +148,165 @@ export function AiAssistantPage() {
 export function NotificationsPage() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
-  const [notifs, setNotifs] = useState<NotificationItem[]>([]);
+  const [notifs, setNotifs] = useState<HydratedNotification[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
   const [remTitle, setRemTitle] = useState('');
   const [remTime, setRemTime] = useState('');
+  const [filter, setFilter] = useState<'ALL' | 'UNREAD' | 'IMPORTANT'>('ALL');
+  const [selectedNotif, setSelectedNotif] = useState<HydratedNotification | null>(null);
+  const [loading, setLoading] = useState(true);
 
-  const load = () => {
-    fetchCollection<NotificationItem>(COLLECTIONS.NOTIFICATIONS, collegeId).then((l) =>
-      setNotifs(l.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)))
-    );
-    fetchCollection<ReminderItem>(COLLECTIONS.REMINDERS).then((r) =>
-      setReminders(r.filter((x) => x.userUid === currentUser?.uid))
-    );
+  const load = async () => {
+    if (!currentUser) return;
+    setLoading(true);
+    try {
+      const [nList, remList] = await Promise.all([
+        fetchUserNotifications(currentUser),
+        fetchCollection<ReminderItem>(COLLECTIONS.REMINDERS),
+      ]);
+      setNotifs(nList);
+      setReminders(remList.filter((x) => x.userUid === currentUser.uid));
+    } finally {
+      setLoading(false);
+    }
   };
+
   useEffect(() => {
     load();
   }, [collegeId, currentUser?.uid]);
 
+  const openAnnouncement = async (item: HydratedNotification) => {
+    setSelectedNotif(item);
+    if (!item.isRead && currentUser) {
+      setNotifs((prev) =>
+        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
+      );
+      await markNotificationRead(currentUser.uid, item).catch(() => {});
+    }
+  };
+
+  const handleMarkAllRead = async () => {
+    if (!currentUser) return;
+    setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+    await markAllNotificationsRead(currentUser.uid, notifs).catch(() => {});
+  };
+
+  const unreadCount = notifs.filter((n) => !n.isRead).length;
+  const filteredNotifs = notifs.filter((n) => {
+    if (filter === 'UNREAD') return !n.isRead;
+    if (filter === 'IMPORTANT') {
+      const cat = (n.category || n.type || '').toUpperCase();
+      return cat === 'IMPORTANT' || cat === 'URGENT' || cat === 'CRITICAL';
+    }
+    return true;
+  });
+
+  const badgeStyle = (cat?: string) => {
+    const c = (cat || '').toUpperCase();
+    if (c === 'URGENT' || c === 'CRITICAL') {
+      return 'bg-red-100 text-red-800 border-red-200';
+    }
+    if (c === 'IMPORTANT' || c === 'WARNING') {
+      return 'bg-amber-100 text-amber-800 border-amber-200';
+    }
+    return 'bg-blue-50 text-campus-800 border-blue-200';
+  };
+
   return (
-    <DashboardLayout title="Notifications & Personal Reminders" subtitle="Institutional announcements & personal task reminders">
+    <DashboardLayout
+      title="Notifications & Announcements"
+      subtitle={`${unreadCount} unread • Synchronized across Website & Android (${notifs.length} total)`}
+    >
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
-          <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-            <Bell size={16} className="text-campus-700" /> Announcements ({notifs.length})
-          </h3>
-          {notifs.map((n) => (
-            <div key={n.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50">
-              <div className="flex justify-between">
-                <span className="font-bold text-xs text-slate-900">{n.title}</span>
-                <span className="text-[10px] px-2 py-0.5 rounded bg-blue-50 text-campus-800 font-bold">{n.type}</span>
-              </div>
-              <p className="text-xs text-slate-600 mt-1">{n.message}</p>
+        <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <Bell size={16} className="text-campus-700" /> Announcement &amp; Alert Inbox
+              {unreadCount > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white">
+                  {unreadCount} Unread
+                </span>
+              )}
+            </h3>
+            <div className="flex flex-wrap items-center gap-2">
+              {(['ALL', 'UNREAD', 'IMPORTANT'] as const).map((tab) => (
+                <button
+                  key={tab}
+                  onClick={() => setFilter(tab)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                    filter === tab
+                      ? 'bg-campus-700 text-white'
+                      : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                  }`}
+                >
+                  {tab === 'ALL' ? 'All History' : tab === 'UNREAD' ? `Unread (${unreadCount})` : 'Important & Urgent'}
+                </button>
+              ))}
+              {unreadCount > 0 && (
+                <button
+                  onClick={handleMarkAllRead}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                >
+                  <CheckCheck size={13} /> Mark All Read
+                </button>
+              )}
             </div>
-          ))}
+          </div>
+
+          {loading ? (
+            <p className="text-xs text-slate-500 py-8 text-center">Loading notification history...</p>
+          ) : filteredNotifs.length === 0 ? (
+            <div className="p-6 rounded-xl bg-slate-50 border border-slate-200 text-center text-xs text-slate-500">
+              No notifications match this filter.
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredNotifs.map((n) => {
+                const cat = (n.category || n.type || 'GENERAL').toUpperCase();
+                return (
+                  <button
+                    key={n.id}
+                    type="button"
+                    onClick={() => openAnnouncement(n)}
+                    className={`w-full text-left p-4 rounded-xl border transition-all ${
+                      n.isRead
+                        ? 'border-slate-200 bg-white hover:bg-slate-50'
+                        : 'border-campus-300 bg-campus-50/70 hover:bg-campus-50 shadow-sm'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {!n.isRead && (
+                          <span className="w-2.5 h-2.5 rounded-full bg-campus-700 shrink-0" title="Unread" />
+                        )}
+                        <span className="font-bold text-xs sm:text-sm text-slate-900">{n.title}</span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className={`text-[10px] px-2 py-0.5 rounded-full border font-bold ${badgeStyle(cat)}`}>
+                          {cat === 'URGENT' && <AlertTriangle size={10} className="inline mr-1" />}
+                          {cat}
+                        </span>
+                        <span className="text-[10px] text-slate-400">
+                          {formatDateTimeIst(n.resolvedCreatedAt)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1.5 line-clamp-2 whitespace-pre-wrap">
+                      {n.message}
+                    </p>
+                    <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+                      <span>
+                        From: {n.senderName || n.senderRole || 'Institution'} • Target: {n.recipientRole || 'ALL'}
+                      </span>
+                      <span className="text-campus-700 font-semibold">
+                        {n.isRead ? 'Read • Open Details' : 'Unread • Click to Read'}
+                      </span>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
@@ -200,6 +344,56 @@ export function NotificationsPage() {
           </div>
         </div>
       </div>
+
+      {/* Complete Announcement Reader Modal */}
+      {selectedNotif && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <span
+                  className={`inline-block text-[10px] px-2.5 py-0.5 rounded-full border font-bold ${badgeStyle(
+                    selectedNotif.category || selectedNotif.type
+                  )}`}
+                >
+                  {(selectedNotif.category || selectedNotif.type || 'ANNOUNCEMENT').toUpperCase()}
+                </span>
+                <h3 className="text-lg font-extrabold text-slate-900 mt-1.5">
+                  {selectedNotif.title}
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Published {formatDateTimeIst(selectedNotif.resolvedCreatedAt)} by{' '}
+                  {selectedNotif.senderName || selectedNotif.senderRole || 'Administration'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedNotif(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs sm:text-sm text-slate-800 whitespace-pre-wrap leading-relaxed max-h-[55vh] overflow-y-auto">
+              {selectedNotif.message}
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <CheckCircle2 size={14} /> Marked as Read
+              </span>
+              <button
+                type="button"
+                onClick={() => setSelectedNotif(null)}
+                className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </DashboardLayout>
   );
 }

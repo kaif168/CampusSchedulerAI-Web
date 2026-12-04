@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { LoginPage } from './pages/auth/LoginPage';
 import { OfficialLoginPage } from './pages/auth/OfficialLoginPage';
 import { ForgotPasswordPage, RegisterPage } from './pages/auth/RegisterPage';
+import { CollegeRegisterPage } from './pages/auth/CollegeRegisterPage';
 import {
   CollegeManagementPage,
   OwnerAccessManagementPage,
@@ -12,6 +13,12 @@ import {
   PlatformUpdatesPage,
   SystemGovernancePage,
 } from './pages/owner/OwnerPages';
+import {
+  OwnerAdminManagementPage,
+  OwnerStudentManagementPage,
+  OwnerTeacherManagementPage,
+} from './pages/owner/OwnerUserManagementPages';
+import { OwnerPaymentDashboardPage } from './pages/owner/OwnerPaymentDashboardPage';
 import { AdminDashboardPage } from './pages/admin/AdminDashboardPage';
 import {
   AcademicStructurePage,
@@ -66,6 +73,7 @@ import {
   NotificationsPage,
   SettingsAndProfilePage,
 } from './pages/shared/SharedPages';
+import { AboutPage } from './pages/shared/AboutPage';
 
 function getDefaultRouteForRole(role?: string): string {
   const r = (role || '').toUpperCase();
@@ -132,11 +140,17 @@ export default function App() {
           <Route path="/login" element={<LoginPage />} />
           <Route path="/official-login" element={<OfficialLoginPage />} />
           <Route path="/register" element={<RegisterPage />} />
+          <Route path="/college-register" element={<CollegeRegisterPage />} />
           <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+          <Route path="/about" element={<AboutPage />} />
 
           {/* Official Owner Routes */}
           <Route path="/owner" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerDashboardPage /></ProtectedRoute>} />
           <Route path="/owner/colleges" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><CollegeManagementPage /></ProtectedRoute>} />
+          <Route path="/owner/admins" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAdminManagementPage /></ProtectedRoute>} />
+          <Route path="/owner/teachers" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerTeacherManagementPage /></ProtectedRoute>} />
+          <Route path="/owner/students" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerStudentManagementPage /></ProtectedRoute>} />
+          <Route path="/owner/payments" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerPaymentDashboardPage /></ProtectedRoute>} />
           <Route path="/owner/access" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAccessManagementPage /></ProtectedRoute>} />
           <Route path="/owner/updates" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><PlatformUpdatesPage /></ProtectedRoute>} />
           <Route path="/owner/analytics" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAnalyticsPage /></ProtectedRoute>} />

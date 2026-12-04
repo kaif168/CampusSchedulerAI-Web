@@ -1,0 +1,676 @@
+import React, { useEffect, useState } from 'react';
+import {
+  CheckCircle2,
+  CreditCard,
+  Eye,
+  Plus,
+  QrCode,
+  RefreshCw,
+  Settings,
+  ShieldAlert,
+  Upload,
+  X,
+  XCircle,
+} from 'lucide-react';
+import { COLLECTIONS } from '../../config/firebase';
+import { useAuth } from '../../context/AuthContext';
+import { fetchAllCollection, saveDocument } from '../../services/firestoreService';
+import {
+  DEFAULT_QR_ASSET_PATH,
+  fetchPaymentSettings,
+  fetchSubscriptionPlans,
+  formatDateTimeIst,
+  OFFICIAL_UPI_ID,
+  rejectCollegePayment,
+  savePaymentSettings,
+  saveSubscriptionPlan,
+  verifyAndActivateCollegePayment,
+} from '../../services/platformService';
+import { compressImageFileToDataUrl } from '../../utils/imageUtils';
+import {
+  CollegePayment,
+  CollegeRegistration,
+  PaymentSettings,
+  SubscriptionPlan,
+  SubscriptionRecord,
+} from '../../types/models';
+import { DashboardLayout } from '../../components/Layout';
+
+function paymentBadge(status?: string) {
+  const s = (status || '').toUpperCase();
+  if (s === 'PAYMENT_VERIFIED' || s === 'COLLEGE_ACTIVE') {
+    return 'bg-emerald-50 text-emerald-700 border-emerald-200';
+  }
+  if (s === 'SUBMITTED_FOR_VERIFICATION') {
+    return 'bg-blue-50 text-campus-800 border-blue-200';
+  }
+  if (s === 'PAYMENT_PENDING' || s === 'PENDING') {
+    return 'bg-amber-50 text-amber-800 border-amber-200';
+  }
+  return 'bg-red-50 text-red-700 border-red-200';
+}
+
+export function OwnerPaymentDashboardPage() {
+  const { currentUser } = useAuth();
+  const [tab, setTab] = useState<'VERIFICATION' | 'SUBSCRIPTIONS' | 'SETTINGS'>('VERIFICATION');
+  const [payments, setPayments] = useState<CollegePayment[]>([]);
+  const [registrations, setRegistrations] = useState<CollegeRegistration[]>([]);
+  const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
+  const [settings, setSettings] = useState<PaymentSettings>({
+    id: 'paymentSettings',
+    upiId: OFFICIAL_UPI_ID,
+    upiPayeeName: 'CampusSchedulerAI',
+    qrImageUrl: DEFAULT_QR_ASSET_PATH,
+    defaultAmountInr: null,
+    razorpayKeyId: '',
+    razorpayVerifyEndpoint: '',
+    cardPaymentsEnabled: false,
+  });
+
+  const [loading, setLoading] = useState(true);
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [banner, setBanner] = useState('');
+  const [inspecting, setInspecting] = useState<CollegePayment | null>(null);
+  const [rejecting, setRejecting] = useState<CollegePayment | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [planForm, setPlanForm] = useState({
+    name: '',
+    billingCycle: 'Annual',
+    amountInr: '',
+    description: '',
+  });
+
+  const loadAll = async () => {
+    setLoading(true);
+    try {
+      const [pays, regs, subs, pl, cfg] = await Promise.all([
+        fetchAllCollection<CollegePayment>(COLLECTIONS.COLLEGE_PAYMENTS),
+        fetchAllCollection<CollegeRegistration>(COLLECTIONS.COLLEGE_REGISTRATIONS),
+        fetchAllCollection<SubscriptionRecord>(COLLECTIONS.SUBSCRIPTION_RECORDS),
+        fetchSubscriptionPlans(),
+        fetchPaymentSettings(),
+      ]);
+      setPayments(pays.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setRegistrations(regs.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setSubscriptions(subs.sort((a, b) => Number(b.activatedAt || 0) - Number(a.activatedAt || 0)));
+      setPlans(pl);
+      setSettings(cfg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+  }, []);
+
+  const handleVerifyAndActivate = async (p: CollegePayment) => {
+    if (!currentUser) return;
+    setBusy(true);
+    try {
+      await verifyAndActivateCollegePayment(p, currentUser);
+      setBanner(`Verified payment and activated ${p.collegeName} (${p.adminEmail}).`);
+      setInspecting(null);
+      loadAll();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleReject = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rejecting || !currentUser) return;
+    setBusy(true);
+    try {
+      await rejectCollegePayment(rejecting, rejectReason, currentUser);
+      setBanner(`Rejected payment for ${rejecting.collegeName}.`);
+      setRejecting(null);
+      setRejectReason('');
+      loadAll();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleQrUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const dataUrl = await compressImageFileToDataUrl(file, 600, 0.9);
+    setSettings((s) => ({ ...s, qrImageDataUrl: dataUrl, qrImageUrl: dataUrl }));
+    setBanner('Uploaded new payment QR image preview. Click "Save Payment Settings" to publish it.');
+  };
+
+  const handleSaveSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    setBusy(true);
+    try {
+      await savePaymentSettings(settings, currentUser);
+      setBanner('Payment settings, QR scanner & UPI configuration saved to Firebase.');
+      loadAll();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddPlan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const amt = Number(planForm.amountInr);
+    if (!planForm.name.trim() || !amt || amt <= 0) {
+      setBanner('Please provide a valid plan name and positive INR amount.');
+      return;
+    }
+    const id = `PLAN_${Date.now()}`;
+    await saveSubscriptionPlan(
+      {
+        id,
+        name: planForm.name.trim(),
+        billingCycle: planForm.billingCycle.trim() || 'Annual',
+        amountInr: amt,
+        description: planForm.description.trim(),
+        active: true,
+        createdAt: Date.now(),
+      },
+      currentUser
+    );
+    setPlanForm({ name: '', billingCycle: 'Annual', amountInr: '', description: '' });
+    setBanner(`Added subscription plan ${planForm.name.trim()} (INR ${amt}).`);
+    loadAll();
+  };
+
+  const filteredPayments = payments.filter((p) => {
+    if (statusFilter === 'ALL') return true;
+    return p.paymentStatus === statusFilter || p.subscriptionStatus === statusFilter;
+  });
+
+  const pendingVerificationCount = payments.filter(
+    (p) => p.paymentStatus === 'SUBMITTED_FOR_VERIFICATION' || p.paymentStatus === 'PAYMENT_PENDING'
+  ).length;
+  const verifiedCount = payments.filter((p) => p.paymentStatus === 'PAYMENT_VERIFIED').length;
+
+  return (
+    <DashboardLayout
+      title="College Payments & Subscription Management"
+      subtitle="Verify QR/UPI/Card payments, activate colleges & configure official payment gateway and QR scanner"
+    >
+      <div className="space-y-5">
+        {banner && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900 flex justify-between items-center">
+            <span>{banner}</span>
+            <button onClick={() => setBanner('')} className="text-emerald-700 hover:underline">
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Metrics & Tabs */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="bg-white p-4 rounded-2xl border border-slate-200">
+            <p className="text-[11px] font-semibold text-slate-500">Submitted / Pending</p>
+            <p className="text-2xl font-extrabold text-amber-700 mt-1">{pendingVerificationCount}</p>
+          </div>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200">
+            <p className="text-[11px] font-semibold text-slate-500">Verified Payments</p>
+            <p className="text-2xl font-extrabold text-emerald-700 mt-1">{verifiedCount}</p>
+          </div>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200">
+            <p className="text-[11px] font-semibold text-slate-500">College Registrations</p>
+            <p className="text-2xl font-extrabold text-campus-800 mt-1">{registrations.length}</p>
+          </div>
+          <div className="bg-white p-4 rounded-2xl border border-slate-200">
+            <p className="text-[11px] font-semibold text-slate-500">Active Subscriptions</p>
+            <p className="text-2xl font-extrabold text-indigo-700 mt-1">
+              {subscriptions.filter((s) => s.status === 'COLLEGE_ACTIVE').length}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            onClick={() => setTab('VERIFICATION')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+              tab === 'VERIFICATION' ? 'bg-campus-700 text-white' : 'bg-white border border-slate-200 text-slate-700'
+            }`}
+          >
+            <CreditCard size={15} /> Payment Verification Queue ({payments.length})
+          </button>
+          <button
+            onClick={() => setTab('SUBSCRIPTIONS')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+              tab === 'SUBSCRIPTIONS' ? 'bg-campus-700 text-white' : 'bg-white border border-slate-200 text-slate-700'
+            }`}
+          >
+            <RefreshCw size={15} /> Subscription History ({subscriptions.length})
+          </button>
+          <button
+            onClick={() => setTab('SETTINGS')}
+            className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 ${
+              tab === 'SETTINGS' ? 'bg-campus-700 text-white' : 'bg-white border border-slate-200 text-slate-700'
+            }`}
+          >
+            <Settings size={15} /> Payment QR, UPI &amp; Plans Setup
+          </button>
+        </div>
+
+        {tab === 'VERIFICATION' && (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h3 className="text-sm font-bold text-slate-900">Submitted College Payments</h3>
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-3 py-1.5 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="ALL">All Payment Statuses</option>
+                <option value="SUBMITTED_FOR_VERIFICATION">Submitted for Verification</option>
+                <option value="PAYMENT_PENDING">Payment Pending</option>
+                <option value="PAYMENT_VERIFIED">Payment Verified</option>
+                <option value="REJECTED">Rejected</option>
+                <option value="PAYMENT_FAILED">Payment Failed</option>
+              </select>
+            </div>
+
+            {loading ? (
+              <p className="text-xs text-slate-500 py-8 text-center">Loading payment records...</p>
+            ) : filteredPayments.length === 0 ? (
+              <p className="text-xs text-slate-500 py-8 text-center">No college payment submissions found yet.</p>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-left">
+                  <thead className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase text-slate-600">
+                    <tr>
+                      <th className="p-3">College &amp; Admin</th>
+                      <th className="p-3">Method &amp; UTR / Ref</th>
+                      <th className="p-3">Amount</th>
+                      <th className="p-3">Date</th>
+                      <th className="p-3">Payment / Sub Status</th>
+                      <th className="p-3 text-right">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredPayments.map((p) => (
+                      <tr key={p.id} className="hover:bg-slate-50">
+                        <td className="p-3">
+                          <div className="font-bold text-slate-900">{p.collegeName}</div>
+                          <div className="text-[11px] text-slate-500">
+                            {p.adminName} ({p.adminEmail})
+                          </div>
+                        </td>
+                        <td className="p-3">
+                          <div className="font-semibold text-slate-800">
+                            {p.paymentMethod} {p.upiApp ? `(${p.upiApp})` : ''}
+                          </div>
+                          <div className="font-mono text-[11px] text-campus-800">
+                            Ref: {p.transactionRef || p.gatewayPaymentId || 'Not submitted'}
+                          </div>
+                        </td>
+                        <td className="p-3 font-extrabold text-slate-900">₹{p.amountInr}</td>
+                        <td className="p-3 text-[11px] text-slate-500 whitespace-nowrap">
+                          {formatDateTimeIst(p.createdAt)}
+                        </td>
+                        <td className="p-3 space-y-1">
+                          <div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(p.paymentStatus)}`}>
+                              {p.paymentStatus}
+                            </span>
+                          </div>
+                          <div>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(p.subscriptionStatus)}`}>
+                              {p.subscriptionStatus}
+                            </span>
+                          </div>
+                        </td>
+                        <td className="p-3 text-right space-x-1 whitespace-nowrap">
+                          <button
+                            onClick={() => setInspecting(p)}
+                            className="p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 inline-flex"
+                            title="View Details & Proof"
+                          >
+                            <Eye size={14} />
+                          </button>
+                          {p.paymentStatus !== 'PAYMENT_VERIFIED' && (
+                            <>
+                              <button
+                                onClick={() => handleVerifyAndActivate(p)}
+                                disabled={busy}
+                                className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <CheckCircle2 size={12} /> Verify &amp; Activate
+                              </button>
+                              <button
+                                onClick={() => setRejecting(p)}
+                                disabled={busy}
+                                className="px-2.5 py-1 rounded-lg bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 text-[11px] font-bold inline-flex items-center gap-1"
+                              >
+                                <XCircle size={12} /> Reject
+                              </button>
+                            </>
+                          )}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'SUBSCRIPTIONS' && (
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+            <h3 className="text-sm font-bold text-slate-900">College Subscription History</h3>
+            {subscriptions.length === 0 ? (
+              <p className="text-xs text-slate-500 py-6 text-center">No subscription activations recorded yet.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {subscriptions.map((sub) => (
+                  <div key={sub.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                    <div>
+                      <p className="font-bold text-slate-900">{sub.collegeName}</p>
+                      <p className="text-slate-500">
+                        {sub.planName} • ₹{sub.amountInr} • Activated {formatDateTimeIst(sub.activatedAt)} by {sub.activatedByEmail}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(sub.status)}`}>
+                        {sub.status}
+                      </span>
+                      {sub.status === 'COLLEGE_ACTIVE' && (
+                        <button
+                          onClick={async () => {
+                            await saveDocument(COLLECTIONS.SUBSCRIPTION_RECORDS, sub.id, { status: 'SUBSCRIPTION_EXPIRED' });
+                            await saveDocument(COLLECTIONS.COLLEGES, sub.collegeId, { active: false, subscriptionStatus: 'SUBSCRIPTION_EXPIRED' });
+                            loadAll();
+                          }}
+                          className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 bg-amber-50 text-[11px] font-bold"
+                        >
+                          Mark Expired
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {tab === 'SETTINGS' && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <form onSubmit={handleSaveSettings} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <QrCode size={16} className="text-campus-700" /> Official QR Scanner, UPI &amp; Card Settings
+              </h3>
+
+              <div className="flex flex-col sm:flex-row gap-4 items-center bg-slate-50 p-4 rounded-xl border border-slate-200">
+                <div className="w-36 h-36 bg-white rounded-xl border border-slate-200 p-2 flex items-center justify-center shrink-0">
+                  {settings.qrImageDataUrl || settings.qrImageUrl ? (
+                    <img
+                      src={settings.qrImageDataUrl || settings.qrImageUrl}
+                      alt="Official Payment QR"
+                      className="w-full h-full object-contain"
+                    />
+                  ) : (
+                    <span className="text-[11px] text-slate-400 text-center">No QR Uploaded</span>
+                  )}
+                </div>
+                <div className="space-y-2 text-xs">
+                  <p className="font-bold text-slate-800">Official Payment QR Code</p>
+                  <p className="text-[11px] text-slate-500">
+                    Upload or replace the PhonePe / UPI QR scanner shown on the College Subscription Payment page.
+                  </p>
+                  <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-campus-700 hover:bg-campus-800 text-white font-bold cursor-pointer">
+                    <Upload size={14} /> Upload / Replace QR Image
+                    <input type="file" accept="image/*" onChange={handleQrUpload} className="hidden" />
+                  </label>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">Official UPI ID</label>
+                  <input
+                    type="text"
+                    value={settings.upiId}
+                    onChange={(e) => setSettings({ ...settings, upiId: e.target.value })}
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg font-mono"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-slate-600 mb-1">
+                    Default Subscription Price (INR)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    placeholder="Configure INR amount"
+                    value={settings.defaultAmountInr ?? ''}
+                    onChange={(e) =>
+                      setSettings({
+                        ...settings,
+                        defaultAmountInr: e.target.value ? Number(e.target.value) : null,
+                      })
+                    }
+                    className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-800">Card Payment Gateway (Razorpay)</span>
+                  <label className="flex items-center gap-1.5 text-xs font-semibold">
+                    <input
+                      type="checkbox"
+                      checked={!!settings.cardPaymentsEnabled}
+                      onChange={(e) => setSettings({ ...settings, cardPaymentsEnabled: e.target.checked })}
+                    />
+                    Enable Card Checkout
+                  </label>
+                </div>
+                <input
+                  type="text"
+                  placeholder="Razorpay Public Key ID (e.g. rzp_live_...)"
+                  value={settings.razorpayKeyId || ''}
+                  onChange={(e) => setSettings({ ...settings, razorpayKeyId: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                />
+                <input
+                  type="url"
+                  placeholder="Server-Side Signature Verify Cloud Function URL (HTTPS)"
+                  value={settings.razorpayVerifyEndpoint || ''}
+                  onChange={(e) => setSettings({ ...settings, razorpayVerifyEndpoint: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                />
+                <p className="text-[10px] text-slate-500">
+                  Security: Never place Razorpay Secret Keys in frontend settings. Store <code>RAZORPAY_KEY_SECRET</code> only in Firebase Functions secrets/environment.
+                </p>
+              </div>
+
+              <button
+                type="submit"
+                disabled={busy}
+                className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold"
+              >
+                {busy ? 'Saving...' : 'Save Payment Settings'}
+              </button>
+            </form>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4 h-fit">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Plus size={16} className="text-campus-700" /> Configure Subscription Plans
+              </h3>
+              <form onSubmit={handleAddPlan} className="space-y-2.5">
+                <input
+                  type="text"
+                  placeholder="Plan Name (e.g. Institutional Annual Access) *"
+                  value={planForm.name}
+                  onChange={(e) => setPlanForm({ ...planForm, name: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  required
+                />
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    type="text"
+                    placeholder="Billing Cycle (Annual / Semester)"
+                    value={planForm.billingCycle}
+                    onChange={(e) => setPlanForm({ ...planForm, billingCycle: e.target.value })}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                  />
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Amount in INR *"
+                    value={planForm.amountInr}
+                    onChange={(e) => setPlanForm({ ...planForm, amountInr: e.target.value })}
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                    required
+                  />
+                </div>
+                <input
+                  type="text"
+                  placeholder="Plan Description / Included Limits"
+                  value={planForm.description}
+                  onChange={(e) => setPlanForm({ ...planForm, description: e.target.value })}
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+                <button type="submit" className="w-full py-2 rounded-xl bg-campus-800 text-white text-xs font-bold">
+                  Add Subscription Plan
+                </button>
+              </form>
+
+              <div className="divide-y divide-slate-100">
+                {plans.length === 0 ? (
+                  <p className="text-xs text-amber-700 bg-amber-50 p-3 rounded-xl border border-amber-200">
+                    No subscription plans configured yet. Configure a plan or default INR price before colleges can pay.
+                  </p>
+                ) : (
+                  plans.map((pl) => (
+                    <div key={pl.id} className="py-2.5 flex items-center justify-between text-xs">
+                      <div>
+                        <p className="font-bold text-slate-900">
+                          {pl.name} — ₹{pl.amountInr} / {pl.billingCycle}
+                        </p>
+                        {pl.description && <p className="text-[11px] text-slate-500">{pl.description}</p>}
+                      </div>
+                      <button
+                        onClick={async () => {
+                          await saveDocument(COLLECTIONS.SUBSCRIPTION_PLANS, pl.id, { active: !pl.active });
+                          loadAll();
+                        }}
+                        className={`px-2.5 py-1 rounded text-[10px] font-bold ${
+                          pl.active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {pl.active ? 'ACTIVE' : 'DISABLED'}
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Inspect Payment Proof Modal */}
+      {inspecting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-4">
+          <div className="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-start justify-between">
+              <div>
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(inspecting.paymentStatus)}`}>
+                  {inspecting.paymentStatus}
+                </span>
+                <h3 className="text-base font-extrabold text-slate-900 mt-1.5">{inspecting.collegeName}</h3>
+                <p className="text-xs text-slate-500">{inspecting.adminName} • {inspecting.adminEmail}</p>
+              </div>
+              <button onClick={() => setInspecting(null)} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="bg-slate-50 p-4 rounded-xl border border-slate-200 text-xs space-y-1.5">
+              <p><strong>Payment ID:</strong> <code>{inspecting.id}</code></p>
+              <p><strong>Method:</strong> {inspecting.paymentMethod} {inspecting.upiApp ? `(${inspecting.upiApp})` : ''}</p>
+              <p><strong>Amount:</strong> ₹{inspecting.amountInr}</p>
+              <p><strong>Transaction Ref / UTR:</strong> <code>{inspecting.transactionRef || inspecting.gatewayPaymentId || 'N/A'}</code></p>
+              <p><strong>Submitted At:</strong> {formatDateTimeIst(inspecting.createdAt)}</p>
+              {inspecting.rejectionReason && <p className="text-red-700"><strong>Rejection Reason:</strong> {inspecting.rejectionReason}</p>}
+            </div>
+
+            {inspecting.screenshotDataUrl ? (
+              <div className="space-y-1.5">
+                <p className="text-xs font-bold text-slate-700">Uploaded Payment Proof Screenshot</p>
+                <img
+                  src={inspecting.screenshotDataUrl}
+                  alt="Payment Screenshot"
+                  className="w-full max-h-72 object-contain rounded-xl border border-slate-200 bg-slate-100"
+                />
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-400 italic">No screenshot uploaded with this submission.</p>
+            )}
+
+            {inspecting.paymentStatus !== 'PAYMENT_VERIFIED' && (
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  onClick={() => {
+                    setRejecting(inspecting);
+                    setInspecting(null);
+                  }}
+                  className="px-4 py-2 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-bold"
+                >
+                  Reject Payment
+                </button>
+                <button
+                  onClick={() => handleVerifyAndActivate(inspecting)}
+                  disabled={busy}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold"
+                >
+                  {busy ? 'Activating...' : 'Verify Payment & Activate College'}
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Reject Reason Modal */}
+      {rejecting && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form onSubmit={handleReject} className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-red-200 p-6 space-y-4">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="text-red-600 shrink-0" size={20} />
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">Reject Payment Submission</h3>
+                <p className="text-xs text-slate-500">{rejecting.collegeName} • Ref: {rejecting.transactionRef || rejecting.id}</p>
+              </div>
+            </div>
+            <textarea
+              rows={3}
+              placeholder="Enter reason for rejection (e.g. UTR mismatch or transaction not received) *"
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+              required
+            />
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setRejecting(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold">
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold">
+                {busy ? 'Rejecting...' : 'Confirm Reject'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </DashboardLayout>
+  );
+}

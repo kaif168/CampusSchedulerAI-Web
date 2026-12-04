@@ -188,11 +188,46 @@ async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | 
     }
   }
 
-  // Hydrate College Identity in memory
+  // Enforce Deactivated / Archived account protection
+  const acctStatus = (resolvedUser.accountStatus || (resolvedUser as any).status || '').toUpperCase();
+  if (resolvedUser.deleted === true || acctStatus === 'ARCHIVED') {
+    throw new Error(
+      'This account has been archived and removed from portal access. Contact the Platform Owner or your Administrator.'
+    );
+  }
+  if (resolvedUser.active === false || acctStatus === 'DEACTIVATED') {
+    if (
+      resolvedUser.subscriptionStatus &&
+      ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'REJECTED'].includes(
+        resolvedUser.subscriptionStatus
+      )
+    ) {
+      throw new Error(
+        `Your college subscription status is ${resolvedUser.subscriptionStatus.replace(
+          /_/g,
+          ' '
+        )}. Access will unlock once verified and activated by the Official Owner (Support: 6363351710).`
+      );
+    }
+    throw new Error(
+      'Your account has been deactivated by the Platform Owner. Protected modules are blocked until reactivated.'
+    );
+  }
+
+  // Hydrate College Identity in memory & verify college subscription/activation status
   const targetCollegeId = resolvedUser.collegeId?.trim() || 'COLLEGE_1789406176044';
   resolvedUser.collegeId = targetCollegeId;
   if (targetCollegeId !== 'GLOBAL_SYSTEM_OWNER') {
-    const col = await resolveCollege(targetCollegeId);
+    const col = await resolveCollege(targetCollegeId, true);
+    if (
+      resolvedUser.role?.toUpperCase() !== 'OFFICIAL_OWNER' &&
+      (col.active === false || col.subscriptionStatus === 'SUBSCRIPTION_EXPIRED' || col.subscriptionStatus === 'REJECTED')
+    ) {
+      const stLabel = (col.subscriptionStatus || 'INACTIVE').replace(/_/g, ' ');
+      throw new Error(
+        `${col.name || 'Your college'} subscription is currently ${stLabel}. Please complete payment verification or contact the Official Owner (6363351710).`
+      );
+    }
     resolvedUser.collegeName = col.name;
     resolvedUser.collegeAddress = col.address;
     resolvedUser.collegeCode = col.code;
@@ -264,6 +299,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         setCurrentUser(owner);
       }
     } catch {
+      await signOut(auth).catch(() => {});
+      setFirebaseUser(null);
       setCurrentUser(null);
     } finally {
       setLoading(false);
@@ -285,7 +322,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     await cred.user.reload();
 
     // Resolve standard user profile from existing Firestore records (users / faculty / students / invitations)
-    const user = await resolveStandardUserProfile(cred.user);
+    let user: User | null = null;
+    try {
+      user = await resolveStandardUserProfile(cred.user);
+    } catch (err) {
+      await signOut(auth).catch(() => {});
+      throw err;
+    }
     if (user) {
       setFirebaseUser(cred.user);
       setCurrentUser(user);

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { NavLink, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -13,10 +13,12 @@ import {
   ClipboardCheck,
   ClipboardList,
   Cpu,
+  CreditCard,
   FileSpreadsheet,
   FileText,
   GraduationCap,
   HelpCircle,
+  Info,
   KeyRound,
   Layers,
   LayoutDashboard,
@@ -33,6 +35,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { subscribeUserUnreadCount } from '../services/platformService';
 import { getCollegeLogoUrl } from '../utils/collegeIdentity';
 
 export interface NavItem {
@@ -46,12 +49,16 @@ export function getNavItemsForRole(role: string): NavItem[] {
   const r = (role || '').toUpperCase();
   if (r === 'OFFICIAL_OWNER') {
     return [
-      { label: 'Platform Overview', to: '/owner', icon: <LayoutDashboard size={18} />, section: 'Platform' },
-      { label: 'Colleges & Tenants', to: '/owner/colleges', icon: <Building2 size={18} />, section: 'Platform' },
-      { label: 'Owner Access Control', to: '/owner/access', icon: <KeyRound size={18} />, section: 'Platform' },
-      { label: 'Platform Updates & Logs', to: '/owner/updates', icon: <Radio size={18} />, section: 'Platform' },
-      { label: 'Cross-Tenant Analytics', to: '/owner/analytics', icon: <BarChart3 size={18} />, section: 'Platform' },
-      { label: 'System Governance', to: '/owner/governance', icon: <ShieldCheck size={18} />, section: 'System' },
+      { label: 'Platform Overview', to: '/owner', icon: <LayoutDashboard size={18} />, section: 'Command Center' },
+      { label: 'Broadcast & Announcements', to: '/owner/updates', icon: <Radio size={18} />, section: 'Command Center' },
+      { label: 'Payments & Subscriptions', to: '/owner/payments', icon: <CreditCard size={18} />, section: 'Command Center' },
+      { label: 'Colleges & Tenants', to: '/owner/colleges', icon: <Building2 size={18} />, section: 'Tenants & Users' },
+      { label: 'College Admins', to: '/owner/admins', icon: <ShieldCheck size={18} />, section: 'Tenants & Users' },
+      { label: 'Registered Teachers', to: '/owner/teachers', icon: <Users size={18} />, section: 'Tenants & Users' },
+      { label: 'Registered Students', to: '/owner/students', icon: <GraduationCap size={18} />, section: 'Tenants & Users' },
+      { label: 'Owner Access Control', to: '/owner/access', icon: <KeyRound size={18} />, section: 'Governance' },
+      { label: 'Cross-Tenant Analytics', to: '/owner/analytics', icon: <BarChart3 size={18} />, section: 'Governance' },
+      { label: 'System Governance & Audit', to: '/owner/governance', icon: <Activity size={18} />, section: 'Governance' },
       { label: 'Settings', to: '/settings', icon: <Settings size={18} />, section: 'System' },
     ];
   }
@@ -73,7 +80,8 @@ export function getNavItemsForRole(role: string): NavItem[] {
       { label: 'Profile Change Requests', to: '/admin/profile-requests', icon: <UserCheck size={18} />, section: 'Operations' },
       { label: 'Exam & IA Scheduling', to: '/admin/exams', icon: <CalendarClock size={18} />, section: 'Operations' },
       { label: 'Reports & Analytics', to: '/admin/reports', icon: <BarChart3 size={18} />, section: 'Operations' },
-      { label: 'Broadcasts & Alerts', to: '/admin/notifications', icon: <Bell size={18} />, section: 'Operations' },
+      { label: 'Broadcasts & Alerts', to: '/admin/notifications', icon: <SendNotificationIcon />, section: 'Operations' },
+      { label: 'Inbox & Announcements', to: '/notifications', icon: <Bell size={18} />, section: 'Operations' },
       { label: 'Data Reconciliation', to: '/admin/reconciliation', icon: <Activity size={18} />, section: 'System' },
       { label: 'Help & Settings', to: '/settings', icon: <Settings size={18} />, section: 'System' },
     ];
@@ -118,6 +126,10 @@ export function getNavItemsForRole(role: string): NavItem[] {
   ];
 }
 
+function SendNotificationIcon() {
+  return <Radio size={18} />;
+}
+
 export function DashboardLayout({
   title,
   subtitle,
@@ -130,6 +142,12 @@ export function DashboardLayout({
   const { currentUser, logout } = useAuth();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    if (!currentUser) return;
+    return subscribeUserUnreadCount(currentUser, setUnreadCount);
+  }, [currentUser?.uid, currentUser?.collegeId, currentUser?.role]);
 
   const navItems = getNavItemsForRole(currentUser?.role || 'STUDENT');
   const logoUrl = getCollegeLogoUrl(currentUser?.collegeId, currentUser?.collegeName);
@@ -207,12 +225,28 @@ export function DashboardLayout({
 
       <div className="p-3 border-t border-slate-800 space-y-1">
         <NavLink
+          to="/about"
+          onClick={() => setSidebarOpen(false)}
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium ${
+              isActive ? 'bg-campus-700 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`
+          }
+        >
+          <Info size={17} />
+          <span>About CampusSchedulerAI</span>
+        </NavLink>
+        <NavLink
           to="/help"
           onClick={() => setSidebarOpen(false)}
-          className="flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+          className={({ isActive }) =>
+            `flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium ${
+              isActive ? 'bg-campus-700 text-white' : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`
+          }
         >
           <HelpCircle size={17} />
-          <span>Help Center & About</span>
+          <span>Help Center</span>
         </NavLink>
         <button
           onClick={handleLogout}
@@ -278,6 +312,11 @@ export function DashboardLayout({
                 title="Notifications"
               >
                 <Bell size={18} />
+                {unreadCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full bg-rose-600 text-white text-[10px] font-extrabold flex items-center justify-center shadow">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
               </button>
               <button
                 onClick={() => navigate('/settings')}

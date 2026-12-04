@@ -34,6 +34,11 @@ export interface User {
   collegeCode?: string;
   photoUrl?: string;
   facultyId?: string;
+  accountStatus?: 'ACTIVE' | 'DEACTIVATED' | 'PENDING' | 'ARCHIVED' | string;
+  subscriptionStatus?: string;
+  deactivatedAt?: number;
+  deleted?: boolean;
+  archivedAt?: number;
 }
 
 export interface College {
@@ -44,6 +49,19 @@ export interface College {
   contactEmail: string;
   contactPhone: string;
   active: boolean;
+  subscriptionStatus?:
+    | 'PAYMENT_PENDING'
+    | 'SUBMITTED_FOR_VERIFICATION'
+    | 'PAYMENT_VERIFIED'
+    | 'COLLEGE_ACTIVE'
+    | 'SUBSCRIPTION_EXPIRED'
+    | 'REJECTED'
+    | string;
+  subscriptionPlanId?: string;
+  subscriptionPlanName?: string;
+  adminUid?: string;
+  adminName?: string;
+  adminEmail?: string;
   createdAt?: number;
 }
 
@@ -503,14 +521,175 @@ export interface DiscussionPost {
 
 export interface NotificationItem {
   id: string;
+  announcementId?: string;
   title: string;
   message: string;
   type: string;
+  category?: 'GENERAL' | 'IMPORTANT' | 'URGENT' | 'FEATURE' | 'MAINTENANCE' | string;
   collegeId: string;
+  targetCollegeIds?: string[];
   departmentId?: string;
   recipientRole?: string;
+  targetRoles?: string[];
+  customUserEmails?: string[];
+  senderRole?: string;
+  senderName?: string;
   timestamp: string | number;
   createdAt?: number;
+}
+
+export interface Announcement {
+  id: string;
+  title: string;
+  message: string;
+  category: 'GENERAL' | 'IMPORTANT' | 'URGENT' | 'FEATURE' | 'MAINTENANCE' | string;
+  audienceScope: 'ALL_COLLEGES' | 'SPECIFIC_COLLEGE';
+  targetCollegeId?: string;
+  targetCollegeName?: string;
+  targetRoles: string[];
+  audiencePreset: string;
+  customEmails?: string[];
+  publishedByUid: string;
+  publishedByEmail: string;
+  publishedByName?: string;
+  createdAt: number;
+  active: boolean;
+}
+
+export interface UserNotificationState {
+  id: string;
+  userUid: string;
+  notificationId: string;
+  read: boolean;
+  readAt?: number;
+  cleared?: boolean;
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  name: string;
+  billingCycle: string;
+  amountInr: number;
+  description: string;
+  active: boolean;
+  createdAt?: number;
+}
+
+export interface PaymentSettings {
+  id: string;
+  upiId: string;
+  upiPayeeName?: string;
+  qrImageUrl?: string;
+  qrImageDataUrl?: string;
+  defaultAmountInr?: number | null;
+  razorpayKeyId?: string;
+  razorpayVerifyEndpoint?: string;
+  cardPaymentsEnabled?: boolean;
+  updatedAt?: number;
+  updatedByEmail?: string;
+}
+
+export interface CollegeRegistration {
+  id: string;
+  collegeId: string;
+  collegeName: string;
+  collegeCode: string;
+  collegeEmail: string;
+  collegePhone: string;
+  collegeAddress: string;
+  adminUid: string;
+  adminName: string;
+  adminEmail: string;
+  adminPhone: string;
+  planId?: string;
+  planName?: string;
+  amountInr: number;
+  paymentId: string;
+  paymentMethod: 'QR_SCANNER' | 'UPI_APP' | 'CARD_GATEWAY' | string;
+  upiApp?: string;
+  transactionRef?: string;
+  paymentStatus:
+    | 'PAYMENT_PENDING'
+    | 'SUBMITTED_FOR_VERIFICATION'
+    | 'PAYMENT_VERIFIED'
+    | 'PAYMENT_FAILED'
+    | 'REJECTED';
+  subscriptionStatus:
+    | 'PAYMENT_PENDING'
+    | 'SUBMITTED_FOR_VERIFICATION'
+    | 'PAYMENT_VERIFIED'
+    | 'COLLEGE_ACTIVE'
+    | 'SUBSCRIPTION_EXPIRED'
+    | 'REJECTED';
+  rejectionReason?: string;
+  createdAt: number;
+  verifiedAt?: number;
+  verifiedByEmail?: string;
+}
+
+export interface CollegePayment {
+  id: string;
+  registrationId: string;
+  collegeId: string;
+  collegeName: string;
+  adminName: string;
+  adminEmail: string;
+  planId?: string;
+  planName?: string;
+  amountInr: number;
+  paymentMethod: 'QR_SCANNER' | 'UPI_APP' | 'CARD_GATEWAY' | string;
+  upiId?: string;
+  upiApp?: string;
+  transactionRef?: string;
+  screenshotDataUrl?: string;
+  gatewayPaymentId?: string;
+  gatewayOrderId?: string;
+  gatewaySignatureVerified?: boolean;
+  paymentStatus:
+    | 'PAYMENT_PENDING'
+    | 'SUBMITTED_FOR_VERIFICATION'
+    | 'PAYMENT_VERIFIED'
+    | 'PAYMENT_FAILED'
+    | 'REJECTED';
+  subscriptionStatus:
+    | 'PAYMENT_PENDING'
+    | 'SUBMITTED_FOR_VERIFICATION'
+    | 'PAYMENT_VERIFIED'
+    | 'COLLEGE_ACTIVE'
+    | 'SUBSCRIPTION_EXPIRED'
+    | 'REJECTED';
+  rejectionReason?: string;
+  createdAt: number;
+  verifiedAt?: number;
+  verifiedByUid?: string;
+  verifiedByEmail?: string;
+}
+
+export interface SubscriptionRecord {
+  id: string;
+  collegeId: string;
+  collegeName: string;
+  paymentId: string;
+  planId?: string;
+  planName: string;
+  amountInr: number;
+  status: 'COLLEGE_ACTIVE' | 'SUBSCRIPTION_EXPIRED' | 'PENDING';
+  activatedAt: number;
+  expiresAt?: number;
+  activatedByUid: string;
+  activatedByEmail: string;
+}
+
+export interface OwnerAuditLog {
+  id: string;
+  action: string;
+  actorUid: string;
+  actorEmail: string;
+  targetType: string;
+  targetId: string;
+  targetLabel?: string;
+  details: string;
+  createdAt: number;
 }
 
 export interface ReminderItem {
@@ -528,7 +707,18 @@ export interface PlatformUpdate {
   version: string;
   releaseNotes: string;
   updateType?: string;
+  updateTypeCode?: string;
   audience?: string;
+  audienceCode?: string;
+  targetCollegeId?: string;
+  targetCollegeName?: string;
+  targetRoles?: string[];
+  publishedByUid?: string;
+  publishedByEmail?: string;
+  publishedByRole?: string;
+  published?: boolean;
+  active?: boolean;
+  createdAt?: number | any;
   timestamp: number | any;
 }
 

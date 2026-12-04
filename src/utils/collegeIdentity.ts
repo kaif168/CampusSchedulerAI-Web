@@ -60,9 +60,9 @@ export function getCollegeLogoUrl(collegeId?: string, collegeName?: string): str
 
 const collegeCache = new Map<string, College>();
 
-export async function resolveCollege(collegeId?: string): Promise<College> {
+export async function resolveCollege(collegeId?: string, skipCache = false): Promise<College> {
   const targetId = collegeId && collegeId.trim() ? collegeId.trim() : 'COLLEGE_1789406176044';
-  if (collegeCache.has(targetId)) {
+  if (!skipCache && collegeCache.has(targetId)) {
     return collegeCache.get(targetId)!;
   }
 

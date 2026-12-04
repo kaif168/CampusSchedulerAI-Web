@@ -246,8 +246,24 @@ export function LoginPage() {
             </form>
           )}
 
-          <div className="pt-4 border-t border-slate-200 flex items-center justify-center text-xs">
-            <span className="text-slate-400">Secured by Firebase Authentication</span>
+          <div className="pt-4 border-t border-slate-200 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <Link
+                to="/college-register"
+                className="text-campus-700 font-bold hover:underline"
+              >
+                Register College / Get Access
+              </Link>
+              <Link
+                to="/about"
+                className="text-slate-600 font-semibold hover:text-campus-700 hover:underline"
+              >
+                About CampusSchedulerAI
+              </Link>
+            </div>
+            <p className="text-center text-[11px] text-slate-400">
+              Secured by Firebase Authentication
+            </p>
           </div>
         </div>
       </div>
