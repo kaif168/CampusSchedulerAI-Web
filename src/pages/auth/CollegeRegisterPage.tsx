@@ -14,7 +14,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { createUserWithEmailAndPassword, sendEmailVerification, signOut } from 'firebase/auth';
-import { collection, doc, getDocs, query, setDoc, where } from 'firebase/firestore';
+import { collection, doc, getDocs, getFirestore, query, setDoc, where } from 'firebase/firestore';
 import { COLLECTIONS, db, getSecondaryAuth } from '../../config/firebase';
 import { fetchAllCollection } from '../../services/firestoreService';
 import {
@@ -113,12 +113,12 @@ export function CollegeRegisterPage() {
       return;
     }
 
-    // Check duplicate admin email in users or pending registrations
-    const [existingUsers, existingRegs] = await Promise.all([
-      getDocs(query(collection(db, COLLECTIONS.USERS), where('email', '==', adminEmailLower))),
-      getDocs(query(collection(db, COLLECTIONS.COLLEGE_REGISTRATIONS), where('adminEmail', '==', adminEmailLower))),
-    ]);
-    if (!existingUsers.empty || !existingRegs.empty) {
+    const dupAdminCollege = existingColleges.find(
+      (c: any) =>
+        (c.adminEmail || '').trim().toLowerCase() === adminEmailLower ||
+        (c.contactEmail || '').trim().toLowerCase() === adminEmailLower
+    );
+    if (dupAdminCollege) {
       setError('This Admin Email already exists in CampusSchedulerAI. Please sign in or use a different institutional email.');
       return;
     }
@@ -185,14 +185,14 @@ export function CollegeRegisterPage() {
     const payId = `PAY_${now}`;
     const adminEmailLower = form.adminEmail.trim().toLowerCase();
 
-    // Provision pending College Admin Firebase Auth account via secondaryAuth so payment verification activates cleanly
+    // Provision pending College Admin Firebase Auth account via secondaryAuth and keep it signed in for the registration writes
     const secAuth = getSecondaryAuth('CollegeRegistrationAuth');
+    const regDb = getFirestore(secAuth.app);
     let adminUid = `UID_ADMIN_${now}`;
     try {
       const cred = await createUserWithEmailAndPassword(secAuth, adminEmailLower, form.adminPassword);
       adminUid = cred.user.uid;
       await sendEmailVerification(cred.user).catch(() => {});
-      await signOut(secAuth).catch(() => {});
     } catch (err: any) {
       await signOut(secAuth).catch(() => {});
       if (err?.code === 'auth/email-already-in-use') {
@@ -203,106 +203,110 @@ export function CollegeRegisterPage() {
 
     const isVerified = opts.paymentStatus === 'PAYMENT_VERIFIED';
 
-    await setDoc(doc(db, COLLECTIONS.COLLEGES, collegeId), {
-      id: collegeId,
-      name: form.collegeName.trim(),
-      code: form.collegeCode.trim().toUpperCase(),
-      address: form.collegeAddress.trim(),
-      contactEmail: form.collegeEmail.trim().toLowerCase(),
-      contactPhone: form.collegePhone.trim(),
-      active: isVerified,
-      subscriptionStatus: opts.subStatus,
-      subscriptionPlanId: selectedPlan?.id || '',
-      subscriptionPlanName: selectedPlan?.name || 'Institutional Subscription',
-      adminUid,
-      adminName: form.adminName.trim(),
-      adminEmail: adminEmailLower,
-      createdAt: now,
-    });
-
-    await setDoc(doc(db, COLLECTIONS.USERS, adminUid), {
-      uid: adminUid,
-      name: form.adminName.trim(),
-      email: adminEmailLower,
-      role: 'COLLEGE_ADMIN',
-      collegeId,
-      collegeName: form.collegeName.trim(),
-      departmentId: 'DEP_CSE',
-      departmentName: 'Administration',
-      phone: form.adminPhone.trim(),
-      active: isVerified,
-      accountStatus: isVerified ? 'ACTIVE' : 'PENDING',
-      subscriptionStatus: opts.subStatus,
-      createdAt: now,
-    });
-
-    const regDoc: CollegeRegistration = {
-      id: regId,
-      collegeId,
-      collegeName: form.collegeName.trim(),
-      collegeCode: form.collegeCode.trim().toUpperCase(),
-      collegeEmail: form.collegeEmail.trim().toLowerCase(),
-      collegePhone: form.collegePhone.trim(),
-      collegeAddress: form.collegeAddress.trim(),
-      adminUid,
-      adminName: form.adminName.trim(),
-      adminEmail: adminEmailLower,
-      adminPhone: form.adminPhone.trim(),
-      planId: selectedPlan?.id,
-      planName: selectedPlan?.name || 'Institutional Access',
-      amountInr: Number(configuredAmount),
-      paymentId: payId,
-      paymentMethod: opts.method,
-      upiApp: upiApp || undefined,
-      transactionRef: opts.refCode,
-      paymentStatus: opts.paymentStatus,
-      subscriptionStatus: opts.subStatus,
-      createdAt: now,
-    };
-
-    const payDoc: CollegePayment = {
-      id: payId,
-      registrationId: regId,
-      collegeId,
-      collegeName: form.collegeName.trim(),
-      adminName: form.adminName.trim(),
-      adminEmail: adminEmailLower,
-      planId: selectedPlan?.id,
-      planName: selectedPlan?.name || 'Institutional Access',
-      amountInr: Number(configuredAmount),
-      paymentMethod: opts.method,
-      upiId: opts.method !== 'CARD_GATEWAY' ? officialUpi : undefined,
-      upiApp: upiApp || undefined,
-      transactionRef: opts.refCode,
-      screenshotDataUrl: screenshotDataUrl || undefined,
-      gatewayPaymentId: opts.gatewayPaymentId,
-      gatewayOrderId: opts.gatewayOrderId,
-      gatewaySignatureVerified: isVerified,
-      paymentStatus: opts.paymentStatus,
-      subscriptionStatus: opts.subStatus,
-      createdAt: now,
-    };
-
-    await Promise.all([
-      setDoc(doc(db, COLLECTIONS.COLLEGE_REGISTRATIONS, regId), regDoc),
-      setDoc(doc(db, COLLECTIONS.COLLEGE_PAYMENTS, payId), payDoc),
-      setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, `NOTIF_REG_${now}`), {
-        id: `NOTIF_REG_${now}`,
-        collegeId: 'GLOBAL',
-        title: 'New College Subscription Payment Submitted',
-        message: `${form.collegeName.trim()} (${form.collegeCode.trim().toUpperCase()}) submitted ₹${configuredAmount} via ${opts.method} (Ref: ${opts.refCode}). Pending Owner verification.`,
-        type: 'IMPORTANT',
-        category: 'IMPORTANT',
-        recipientRole: 'OFFICIAL_OWNER',
-        targetRoles: ['OFFICIAL_OWNER'],
-        senderRole: 'SYSTEM',
-        timestamp: String(now),
+    try {
+      await setDoc(doc(regDb, COLLECTIONS.COLLEGES, collegeId), {
+        id: collegeId,
+        name: form.collegeName.trim(),
+        code: form.collegeCode.trim().toUpperCase(),
+        address: form.collegeAddress.trim(),
+        contactEmail: form.collegeEmail.trim().toLowerCase(),
+        contactPhone: form.collegePhone.trim(),
+        active: isVerified,
+        subscriptionStatus: opts.subStatus,
+        subscriptionPlanId: selectedPlan?.id || '',
+        subscriptionPlanName: selectedPlan?.name || 'Institutional Subscription',
+        adminUid,
+        adminName: form.adminName.trim(),
+        adminEmail: adminEmailLower,
         createdAt: now,
-      }),
-    ]);
+      });
 
-    setSubmittedRecord(regDoc);
-    setStep('SUBMITTED');
+      await setDoc(doc(regDb, COLLECTIONS.USERS, adminUid), {
+        uid: adminUid,
+        name: form.adminName.trim(),
+        email: adminEmailLower,
+        role: 'COLLEGE_ADMIN',
+        collegeId,
+        collegeName: form.collegeName.trim(),
+        departmentId: 'DEP_CSE',
+        departmentName: 'Administration',
+        phone: form.adminPhone.trim(),
+        active: isVerified,
+        accountStatus: isVerified ? 'ACTIVE' : 'PENDING',
+        subscriptionStatus: opts.subStatus,
+        createdAt: now,
+      });
+
+      const regDoc: CollegeRegistration = {
+        id: regId,
+        collegeId,
+        collegeName: form.collegeName.trim(),
+        collegeCode: form.collegeCode.trim().toUpperCase(),
+        collegeEmail: form.collegeEmail.trim().toLowerCase(),
+        collegePhone: form.collegePhone.trim(),
+        collegeAddress: form.collegeAddress.trim(),
+        adminUid,
+        adminName: form.adminName.trim(),
+        adminEmail: adminEmailLower,
+        adminPhone: form.adminPhone.trim(),
+        planId: selectedPlan?.id,
+        planName: selectedPlan?.name || 'Institutional Access',
+        amountInr: Number(configuredAmount),
+        paymentId: payId,
+        paymentMethod: opts.method,
+        upiApp: upiApp || undefined,
+        transactionRef: opts.refCode,
+        paymentStatus: opts.paymentStatus,
+        subscriptionStatus: opts.subStatus,
+        createdAt: now,
+      };
+
+      const payDoc: CollegePayment = {
+        id: payId,
+        registrationId: regId,
+        collegeId,
+        collegeName: form.collegeName.trim(),
+        adminName: form.adminName.trim(),
+        adminEmail: adminEmailLower,
+        planId: selectedPlan?.id,
+        planName: selectedPlan?.name || 'Institutional Access',
+        amountInr: Number(configuredAmount),
+        paymentMethod: opts.method,
+        upiId: opts.method !== 'CARD_GATEWAY' ? officialUpi : undefined,
+        upiApp: upiApp || undefined,
+        transactionRef: opts.refCode,
+        screenshotDataUrl: screenshotDataUrl || undefined,
+        gatewayPaymentId: opts.gatewayPaymentId,
+        gatewayOrderId: opts.gatewayOrderId,
+        gatewaySignatureVerified: isVerified,
+        paymentStatus: opts.paymentStatus,
+        subscriptionStatus: opts.subStatus,
+        createdAt: now,
+      };
+
+      await Promise.all([
+        setDoc(doc(regDb, COLLECTIONS.COLLEGE_REGISTRATIONS, regId), regDoc),
+        setDoc(doc(regDb, COLLECTIONS.COLLEGE_PAYMENTS, payId), payDoc),
+        setDoc(doc(regDb, COLLECTIONS.NOTIFICATIONS, `NOTIF_REG_${now}`), {
+          id: `NOTIF_REG_${now}`,
+          collegeId: 'GLOBAL',
+          title: 'New College Subscription Payment Submitted',
+          message: `${form.collegeName.trim()} (${form.collegeCode.trim().toUpperCase()}) submitted ₹${configuredAmount} via ${opts.method} (Ref: ${opts.refCode}). Pending Owner verification.`,
+          type: 'IMPORTANT',
+          category: 'IMPORTANT',
+          recipientRole: 'OFFICIAL_OWNER',
+          targetRoles: ['OFFICIAL_OWNER'],
+          senderRole: 'SYSTEM',
+          timestamp: String(now),
+          createdAt: now,
+        }),
+      ]);
+
+      setSubmittedRecord(regDoc);
+      setStep('SUBMITTED');
+    } finally {
+      await signOut(secAuth).catch(() => {});
+    }
   };
 
   const handleManualPaymentSubmit = async (e: React.FormEvent) => {

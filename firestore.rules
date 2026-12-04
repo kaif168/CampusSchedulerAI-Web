@@ -1,0 +1,1331 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model (CampusSchedulerAI & CampusSchedulerAI-Web)
+// ===============================================================
+//
+// Collection: users/{userId}
+//   - uid: string (required on new profiles, immutable for self-updates)
+//   - name: string (required, 1..200)
+//   - email: string (required, 3..254)
+//   - role: string (required: OFFICIAL_OWNER, OWNER, COLLEGE_ADMIN, ADMIN, HOD, TEACHER, FACULTY, STUDENT)
+//   - collegeId: string (optional/required per role, 0..128)
+//   - departmentId, departmentName, collegeName, collegeCode, collegeAddress: optional strings (<= 500)
+//   - phone, usn, degree, year, semester, sectionId, section, sectionName, facultyId: optional strings/int
+//   - active, deleted: optional bools; accountStatus, status, subscriptionStatus: optional strings
+//   - subjects: optional list (<= 100 items)
+//   - createdAt, updatedAt, deactivatedAt, reactivatedAt, archivedAt: optional number/timestamp
+//
+// Collection: officialOwners/{ownerId}
+//   - uid, name, email, role ('OFFICIAL_OWNER'), active (bool), createdAt, updatedAt
+//
+// Collection: colleges/{collegeId}
+//   - id, name, code, address, contactEmail, contactPhone, active (bool)
+//   - subscriptionStatus, subscriptionPlanId, subscriptionPlanName, adminUid, adminName, adminEmail
+//   - createdAt, activatedAt, activatedByEmail
+//
+// Collection: platformConfig/{docId}
+//   - id, upiId, upiPayeeName, qrImageUrl, qrImageDataUrl, defaultAmountInr, cardPaymentsEnabled
+//   - razorpayKeyId, razorpayVerifyEndpoint, updatedAt, updatedByEmail
+//
+// Collection: subscriptionPlans/{planId}
+//   - id, name, billingCycle, amountInr (number >= 0), description, active (bool), createdAt
+//
+// Collection: collegeRegistrations/{regId} & collegePayments/{payId}
+//   - id, collegeId, collegeName, collegeCode, adminUid, adminName, adminEmail, adminPhone
+//   - planId, planName, amountInr (number >= 0), paymentMethod, upiId, upiApp, transactionRef
+//   - screenshotDataUrl (<= 750000), paymentStatus, subscriptionStatus, rejectionReason, createdAt
+//
+// Collection: subscriptionRecords/{subId} & ownerAuditLogs/{logId}
+//   - Tenant/owner billing & audit trail documents
+//
+// Master & Academic Collections (tenant-scoped via collegeId):
+//   - departments, semesters, sections, classrooms, laboratories, faculty, students,
+//     subjects, classAssignments, classSessions, timetables, attendance, resources,
+//     leaveRequests, substitutions, discussionPosts, exams, iaTimetables,
+//     analyticsReports, syllabi, schedules, user_invitations
+//
+// Assessments & Submissions:
+//   - assignments/{assignmentId}, quizzes/{quizId}: collegeId + optional departmentId, semester, section/sectionName/sectionId
+//   - assignmentSubmissions/{subId}: studentUid, assignmentId, collegeId, status, marks, feedback
+//   - quizAttempts/{attemptId} & quiz_attempts/{attemptId}: studentId, quizId, collegeId, score
+//
+// Governance & Support:
+//   - profile_change_requests/{reqId}: userUid, collegeId, userRole, approverTarget, status
+//   - feedbackRequests/{fbId}, feedbackResponses/{respId}: userUid/feedbackId, collegeId, approverTarget, status
+//   - announcements/{annId}, platformUpdates/{updateId}, notifications/{notifId}, userNotifications/{stateId}, reminders/{reminderId}
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Authentication & Role Helper Functions
+    // ===============================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function userRole() {
+      return userExists() && ('role' in getUserData()) && getUserData().role is string
+        ? getUserData().role
+        : '';
+    }
+
+    function userCollegeId() {
+      return userExists() && ('collegeId' in getUserData()) && getUserData().collegeId is string
+        ? getUserData().collegeId
+        : '';
+    }
+
+    function isActiveUser() {
+      return userExists() &&
+        (!('deleted' in getUserData()) || getUserData().deleted != true) &&
+        (!('active' in getUserData()) || getUserData().active != false);
+    }
+
+    function officialOwnerExists() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/officialOwners/$(request.auth.uid));
+    }
+
+    function getOfficialOwnerData() {
+      return get(/databases/$(database)/documents/officialOwners/$(request.auth.uid)).data;
+    }
+
+    function isOfficialOwner() {
+      return isAuthenticated() && (
+        request.auth.token.officialOwner == true ||
+        request.auth.token.role == 'OFFICIAL_OWNER' ||
+        (officialOwnerExists() &&
+          ('active' in getOfficialOwnerData()) &&
+          getOfficialOwnerData().active == true &&
+          ('role' in getOfficialOwnerData()) &&
+          getOfficialOwnerData().role == 'OFFICIAL_OWNER') ||
+        (isActiveUser() && userRole() in ['OFFICIAL_OWNER', 'OWNER'])
+      );
+    }
+
+    function isCollegeAdmin() {
+      return isActiveUser() && userRole() in ['COLLEGE_ADMIN', 'ADMIN', 'HOD'];
+    }
+
+    function isTeacher() {
+      return isActiveUser() && userRole() in ['TEACHER', 'FACULTY'];
+    }
+
+    function isStudent() {
+      return isActiveUser() && userRole() == 'STUDENT';
+    }
+
+    function isSameCollege(collegeId) {
+      return userExists() &&
+        collegeId is string &&
+        collegeId.size() > 0 &&
+        userCollegeId().size() > 0 &&
+        userCollegeId() == collegeId;
+    }
+
+    // ===============================================================
+    // Generic Data Validation Helpers
+    // ===============================================================
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalBool(data, field) {
+      return !(field in data) || data[field] == null || data[field] is bool;
+    }
+
+    function isValidOptionalNumber(data, field) {
+      return !(field in data) || data[field] == null || data[field] is number;
+    }
+
+    function isValidOptionalTimestampOrNumber(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is number ||
+        data[field] is timestamp;
+    }
+
+    function isValidOptionalList(data, field, maxSize) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is list && data[field].size() <= maxSize);
+    }
+
+    function isValidOptionalSem(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is int ||
+        (data[field] is string && data[field].size() <= 40);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // ===============================================================
+    // Student Assessment Eligibility Helper
+    // ===============================================================
+
+    function getStudentSection(userData) {
+      return ('sectionId' in userData && userData.sectionId is string && userData.sectionId != '')
+        ? userData.sectionId
+        : (('section' in userData && userData.section is string && userData.section != '')
+          ? userData.section
+          : (('sectionName' in userData && userData.sectionName is string && userData.sectionName != '')
+            ? userData.sectionName
+            : ''));
+    }
+
+    function getAssessmentSection(data) {
+      return ('section' in data && data.section is string && data.section != '')
+        ? data.section
+        : (('sectionName' in data && data.sectionName is string && data.sectionName != '')
+          ? data.sectionName
+          : (('sectionId' in data && data.sectionId is string && data.sectionId != '')
+            ? data.sectionId
+            : (('targetAudience' in data && data.targetAudience == 'SECTION' && 'targetValue' in data && data.targetValue is string)
+              ? data.targetValue
+              : '')));
+    }
+
+    function getAssessmentSemester(data) {
+      return ('semester' in data && data.semester != null && data.semester != '')
+        ? data.semester
+        : (('semesterName' in data && data.semesterName != null && data.semesterName != '')
+          ? data.semesterName
+          : (('semesterId' in data && data.semesterId != null && data.semesterId != '')
+            ? data.semesterId
+            : ''));
+    }
+
+    function matchesSemesterValue(itemSem, userSem) {
+      return (itemSem is string && (itemSem == '' || itemSem.upper() == 'ALL')) ||
+        (userSem is string && userSem == '') ||
+        (itemSem is int && (
+          (userSem is int && itemSem == userSem) ||
+          (userSem is string && (
+            userSem == string(itemSem) ||
+            userSem.upper() == ('SEMESTER ' + string(itemSem)) ||
+            userSem.upper() == ('SEM ' + string(itemSem))
+          ))
+        )) ||
+        (itemSem is string && (
+          (userSem is int && (
+            itemSem == string(userSem) ||
+            itemSem.upper() == ('SEMESTER ' + string(userSem)) ||
+            itemSem.upper() == ('SEM ' + string(userSem))
+          )) ||
+          (userSem is string && (
+            itemSem.upper() == userSem.upper() ||
+            userSem.upper() == ('SEMESTER ' + itemSem.upper()) ||
+            userSem.upper() == ('SEM ' + itemSem.upper()) ||
+            itemSem.upper() == ('SEMESTER ' + userSem.upper()) ||
+            itemSem.upper() == ('SEM ' + userSem.upper())
+          ))
+        ));
+    }
+
+    function isEligibleStudentForAssessment(data) {
+      let userData = getUserData();
+      let itemSec = getAssessmentSection(data);
+      let stuSec = getStudentSection(userData);
+      let itemSem = getAssessmentSemester(data);
+      let userSem = ('semester' in userData && userData.semester != null) ? userData.semester : '';
+      let deptOk = !('departmentId' in data) || !(data.departmentId is string) || data.departmentId == '' ||
+                   !('departmentId' in userData) || !(userData.departmentId is string) || userData.departmentId == '' ||
+                   data.departmentId == userData.departmentId;
+      let secOk = itemSec == '' || itemSec.upper() == 'ALL' || stuSec == '' || itemSec.upper() == stuSec.upper();
+      let semOk = matchesSemesterValue(itemSem, userSem);
+      return isStudent() &&
+        ('collegeId' in data) &&
+        isSameCollege(data.collegeId) &&
+        deptOk &&
+        semOk &&
+        secOk;
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return isValidOptionalString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        ('name' in data) && isValidString(data.name, 1, 200) &&
+        ('email' in data) && isValidString(data.email, 3, 254) &&
+        ('role' in data) && data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN', 'HOD', 'TEACHER', 'FACULTY', 'STUDENT'] &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        isValidOptionalString(data, 'collegeName', 250) &&
+        isValidOptionalString(data, 'collegeCode', 64) &&
+        isValidOptionalString(data, 'collegeAddress', 500) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'departmentName', 200) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalString(data, 'specialization', 200) &&
+        isValidOptionalString(data, 'designation', 150) &&
+        isValidOptionalString(data, 'qualification', 200) &&
+        isValidOptionalString(data, 'experience', 100) &&
+        isValidOptionalString(data, 'expertise', 500) &&
+        isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalString(data, 'degree', 100) &&
+        isValidOptionalString(data, 'year', 40) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalString(data, 'sectionId', 64) &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'sectionName', 64) &&
+        isValidOptionalString(data, 'admissionType', 100) &&
+        isValidOptionalString(data, 'photoUrl', 750000) &&
+        isValidOptionalString(data, 'facultyId', 128) &&
+        isValidOptionalString(data, 'accountStatus', 64) &&
+        isValidOptionalString(data, 'status', 64) &&
+        isValidOptionalString(data, 'subscriptionStatus', 64) &&
+        isValidOptionalString(data, 'archivedByEmail', 254) &&
+        isValidOptionalString(data, 'fcmToken', 512) &&
+        isValidOptionalString(data, 'provisionStatus', 64) &&
+        isValidOptionalBool(data, 'active') &&
+        isValidOptionalBool(data, 'deleted') &&
+        isValidOptionalBool(data, 'authProvisioned') &&
+        isValidOptionalList(data, 'subjects', 100) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'deactivatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'reactivatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'archivedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'provisionedAt');
+    }
+
+    function isValidOfficialOwner(data) {
+      return isValidOptionalString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'name', 200) &&
+        ('email' in data) && isValidString(data.email, 3, 254) &&
+        ('role' in data) && data.role == 'OFFICIAL_OWNER' &&
+        ('active' in data) && data.active is bool &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt');
+    }
+
+    function isValidCollege(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        ('name' in data) && isValidString(data.name, 1, 250) &&
+        ('code' in data) && isValidString(data.code, 1, 64) &&
+        isValidOptionalString(data, 'address', 500) &&
+        isValidOptionalString(data, 'contactEmail', 254) &&
+        isValidOptionalString(data, 'contactPhone', 40) &&
+        ('active' in data) && data.active is bool &&
+        isValidOptionalString(data, 'subscriptionStatus', 64) &&
+        isValidOptionalString(data, 'subscriptionPlanId', 128) &&
+        isValidOptionalString(data, 'subscriptionPlanName', 200) &&
+        isValidOptionalString(data, 'planId', 128) &&
+        isValidOptionalString(data, 'planName', 200) &&
+        isValidOptionalString(data, 'adminUid', 128) &&
+        isValidOptionalString(data, 'adminName', 200) &&
+        isValidOptionalString(data, 'adminEmail', 254) &&
+        isValidOptionalString(data, 'activatedByEmail', 254) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'activatedAt');
+    }
+
+    function isValidPlatformConfig(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'upiId', 128) &&
+        isValidOptionalString(data, 'upiPayeeName', 200) &&
+        isValidOptionalString(data, 'qrImageUrl', 2000) &&
+        isValidOptionalString(data, 'qrImageDataUrl', 750000) &&
+        isValidOptionalNumber(data, 'defaultAmountInr') &&
+        isValidOptionalBool(data, 'cardPaymentsEnabled') &&
+        isValidOptionalString(data, 'razorpayKeyId', 256) &&
+        isValidOptionalString(data, 'razorpayVerifyEndpoint', 1000) &&
+        isValidOptionalString(data, 'updatedByEmail', 254) &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt');
+    }
+
+    function isValidSubscriptionPlan(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('name' in data) && isValidString(data.name, 1, 200) &&
+        ('billingCycle' in data) && isValidString(data.billingCycle, 1, 64) &&
+        ('amountInr' in data) && data.amountInr is number && data.amountInr >= 0 &&
+        isValidOptionalString(data, 'description', 1000) &&
+        ('active' in data) && data.active is bool &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidCollegeRegistration(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        ('collegeName' in data) && isValidString(data.collegeName, 1, 250) &&
+        ('collegeCode' in data) && isValidString(data.collegeCode, 1, 64) &&
+        isValidOptionalString(data, 'collegeEmail', 254) &&
+        isValidOptionalString(data, 'collegePhone', 40) &&
+        isValidOptionalString(data, 'collegeAddress', 500) &&
+        isValidOptionalString(data, 'address', 500) &&
+        ('adminUid' in data) && isValidString(data.adminUid, 1, 128) &&
+        ('adminName' in data) && isValidString(data.adminName, 1, 200) &&
+        ('adminEmail' in data) && isValidString(data.adminEmail, 3, 254) &&
+        isValidOptionalString(data, 'adminPhone', 40) &&
+        isValidOptionalString(data, 'planId', 128) &&
+        isValidOptionalString(data, 'planName', 200) &&
+        ('amountInr' in data) && data.amountInr is number && data.amountInr >= 0 &&
+        isValidOptionalString(data, 'paymentId', 128) &&
+        isValidOptionalString(data, 'paymentMethod', 64) &&
+        isValidOptionalString(data, 'upiApp', 64) &&
+        isValidOptionalString(data, 'transactionRef', 128) &&
+        ('paymentStatus' in data) && data.paymentStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'PAYMENT_VERIFIED', 'PAYMENT_FAILED', 'REJECTED'] &&
+        ('subscriptionStatus' in data) && data.subscriptionStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'PAYMENT_VERIFIED', 'COLLEGE_ACTIVE', 'SUBSCRIPTION_EXPIRED', 'REJECTED'] &&
+        isValidOptionalString(data, 'rejectionReason', 1000) &&
+        isValidOptionalString(data, 'verifiedByEmail', 254) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'verifiedAt');
+    }
+
+    function isValidCollegePayment(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('registrationId' in data) && isValidString(data.registrationId, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        ('collegeName' in data) && isValidString(data.collegeName, 1, 250) &&
+        isValidOptionalString(data, 'collegeCode', 64) &&
+        isValidOptionalString(data, 'adminUid', 128) &&
+        ('adminName' in data) && isValidString(data.adminName, 1, 200) &&
+        ('adminEmail' in data) && isValidString(data.adminEmail, 3, 254) &&
+        isValidOptionalString(data, 'adminPhone', 40) &&
+        isValidOptionalString(data, 'planId', 128) &&
+        isValidOptionalString(data, 'planName', 200) &&
+        ('amountInr' in data) && data.amountInr is number && data.amountInr >= 0 &&
+        ('paymentMethod' in data) && isValidString(data.paymentMethod, 1, 64) &&
+        isValidOptionalString(data, 'upiId', 128) &&
+        isValidOptionalString(data, 'upiApp', 64) &&
+        isValidOptionalString(data, 'transactionRef', 128) &&
+        isValidOptionalString(data, 'screenshotDataUrl', 750000) &&
+        isValidOptionalString(data, 'gatewayPaymentId', 200) &&
+        isValidOptionalString(data, 'gatewayOrderId', 200) &&
+        isValidOptionalBool(data, 'gatewaySignatureVerified') &&
+        ('paymentStatus' in data) && data.paymentStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'PAYMENT_VERIFIED', 'PAYMENT_FAILED', 'REJECTED'] &&
+        ('subscriptionStatus' in data) && data.subscriptionStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'PAYMENT_VERIFIED', 'COLLEGE_ACTIVE', 'SUBSCRIPTION_EXPIRED', 'REJECTED'] &&
+        isValidOptionalString(data, 'rejectionReason', 1000) &&
+        isValidOptionalString(data, 'verifiedByUid', 128) &&
+        isValidOptionalString(data, 'verifiedByEmail', 254) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'verifiedAt');
+    }
+
+    function isValidSubscriptionRecord(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        ('collegeName' in data) && isValidString(data.collegeName, 1, 250) &&
+        ('paymentId' in data) && isValidString(data.paymentId, 1, 128) &&
+        isValidOptionalString(data, 'planId', 128) &&
+        ('planName' in data) && isValidString(data.planName, 1, 200) &&
+        ('amountInr' in data) && data.amountInr is number && data.amountInr >= 0 &&
+        ('status' in data) && data.status in ['COLLEGE_ACTIVE', 'SUBSCRIPTION_EXPIRED', 'PENDING'] &&
+        isValidOptionalTimestampOrNumber(data, 'activatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'expiresAt') &&
+        ('activatedByUid' in data) && isValidString(data.activatedByUid, 1, 128) &&
+        ('activatedByEmail' in data) && isValidString(data.activatedByEmail, 3, 254);
+    }
+
+    function isValidOwnerAuditLog(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('action' in data) && isValidString(data.action, 1, 128) &&
+        ('actorUid' in data) && isValidString(data.actorUid, 1, 128) &&
+        ('actorEmail' in data) && isValidString(data.actorEmail, 3, 254) &&
+        ('targetType' in data) && isValidString(data.targetType, 1, 128) &&
+        ('targetId' in data) && isValidString(data.targetId, 1, 128) &&
+        isValidOptionalString(data, 'targetLabel', 250) &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        ('details' in data) && isValidString(data.details, 0, 2000) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidTenantRecord(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'name', 300) &&
+        isValidOptionalString(data, 'departmentName', 300) &&
+        isValidOptionalString(data, 'code', 100) &&
+        isValidOptionalString(data, 'departmentCode', 100) &&
+        isValidOptionalString(data, 'description', 5000) &&
+        isValidOptionalString(data, 'email', 254) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalString(data, 'uid', 128) &&
+        isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalList(data, 'slots', 250) &&
+        isValidOptionalList(data, 'qualifiedSubjectIds', 100) &&
+        isValidOptionalList(data, 'supportedSubjectIds', 100) &&
+        isValidOptionalList(data, 'supportedSubjectNames', 100);
+    }
+
+    function isValidClassSession(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'sessionId', 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'subjectId', 128) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalString(data, 'teacherUid', 128) &&
+        isValidOptionalString(data, 'facultyId', 128) &&
+        isValidOptionalString(data, 'teacherName', 200) &&
+        isValidOptionalString(data, 'roomNumber', 64) &&
+        isValidOptionalString(data, 'dayOfWeek', 32) &&
+        isValidOptionalString(data, 'startTime', 32) &&
+        isValidOptionalString(data, 'endTime', 32) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalString(data, 'section', 64);
+    }
+
+    function isValidAssignment(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'assignmentId', 128) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'departmentName', 200) &&
+        isValidOptionalString(data, 'teacherUid', 128) &&
+        isValidOptionalString(data, 'facultyId', 128) &&
+        isValidOptionalString(data, 'teacherName', 200) &&
+        isValidOptionalString(data, 'subjectId', 128) &&
+        isValidOptionalString(data, 'subjectCode', 64) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalString(data, 'semesterId', 128) &&
+        isValidOptionalString(data, 'semesterName', 100) &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'sectionId', 64) &&
+        isValidOptionalString(data, 'sectionName', 64) &&
+        isValidOptionalString(data, 'batch', 64) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        isValidOptionalString(data, 'description', 10000) &&
+        isValidOptionalString(data, 'dueDateStr', 64) &&
+        isValidOptionalNumber(data, 'dueDate') &&
+        isValidOptionalNumber(data, 'maxMarks') &&
+        isValidOptionalString(data, 'attachmentUrl', 2000) &&
+        isValidOptionalString(data, 'status', 64) &&
+        isValidOptionalString(data, 'targetAudience', 64) &&
+        isValidOptionalString(data, 'targetValue', 128) &&
+        isValidOptionalString(data, 'submissionInstructions', 2000) &&
+        isValidOptionalBool(data, 'allowLateSubmission') &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidQuiz(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'quizId', 128) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'departmentName', 200) &&
+        isValidOptionalString(data, 'teacherUid', 128) &&
+        isValidOptionalString(data, 'facultyId', 128) &&
+        isValidOptionalString(data, 'teacherName', 200) &&
+        isValidOptionalString(data, 'subjectId', 128) &&
+        isValidOptionalString(data, 'subjectCode', 64) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'sectionId', 64) &&
+        isValidOptionalString(data, 'sectionName', 64) &&
+        isValidOptionalString(data, 'batch', 64) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        isValidOptionalNumber(data, 'durationMinutes') &&
+        isValidOptionalString(data, 'deadline', 64) &&
+        isValidOptionalString(data, 'targetAudience', 64) &&
+        isValidOptionalString(data, 'targetValue', 128) &&
+        isValidOptionalNumber(data, 'totalMarks') &&
+        isValidOptionalString(data, 'createdBy', 200) &&
+        isValidOptionalList(data, 'questions', 200) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidAssignmentSubmission(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        ('assignmentId' in data) && isValidString(data.assignmentId, 1, 128) &&
+        ('studentUid' in data) && isValidString(data.studentUid, 1, 128) &&
+        ('studentName' in data) && isValidString(data.studentName, 1, 200) &&
+        isValidOptionalString(data, 'studentUsn', 64) &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        isValidOptionalString(data, 'notes', 10000) &&
+        isValidOptionalString(data, 'submissionText', 10000) &&
+        isValidOptionalString(data, 'pdfUrl', 2000) &&
+        isValidOptionalString(data, 'pdfName', 255) &&
+        isValidOptionalString(data, 'pdfFileName', 255) &&
+        ('status' in data) && data.status in ['SUBMITTED', 'GRADED', 'LATE', 'RESUBMIT_REQUESTED'] &&
+        isValidOptionalNumber(data, 'marks') &&
+        isValidOptionalString(data, 'feedback', 5000) &&
+        isValidOptionalTimestampOrNumber(data, 'submittedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'gradedAt');
+    }
+
+    function isValidQuizAttempt(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        ('quizId' in data) && isValidString(data.quizId, 1, 128) &&
+        isValidOptionalString(data, 'quizTitle', 300) &&
+        ('studentId' in data) && isValidString(data.studentId, 1, 128) &&
+        isValidOptionalString(data, 'studentName', 200) &&
+        ('score' in data) && data.score is number && data.score >= 0 && data.score <= 10000 &&
+        isValidOptionalNumber(data, 'correctCount') &&
+        isValidOptionalNumber(data, 'totalQuestions') &&
+        isValidOptionalTimestampOrNumber(data, 'timestamp');
+    }
+
+    function isValidProfileChangeRequest(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'collegeName', 250) &&
+        ('userUid' in data) && isValidString(data.userUid, 1, 128) &&
+        ('userName' in data) && isValidString(data.userName, 1, 200) &&
+        isValidOptionalString(data, 'userEmail', 254) &&
+        ('userRole' in data) && isValidString(data.userRole, 1, 64) &&
+        isValidOptionalString(data, 'approverTarget', 64) &&
+        isValidOptionalString(data, 'fieldKey', 64) &&
+        ('fieldName' in data) && isValidString(data.fieldName, 1, 128) &&
+        ('previousValue' in data) && isValidString(data.previousValue, 0, 1000) &&
+        ('requestedValue' in data) && isValidString(data.requestedValue, 1, 1000) &&
+        isValidOptionalString(data, 'reason', 2000) &&
+        ('status' in data) && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        isValidOptionalString(data, 'adminDecisionNotes', 2000) &&
+        isValidOptionalString(data, 'rejectionReason', 2000) &&
+        isValidOptionalString(data, 'reviewedByUid', 128) &&
+        isValidOptionalString(data, 'reviewedByName', 200) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'reviewedAt');
+    }
+
+    function isValidFeedbackRequest(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('userUid' in data) && isValidString(data.userUid, 1, 128) &&
+        ('userName' in data) && isValidString(data.userName, 1, 200) &&
+        isValidOptionalString(data, 'userEmail', 254) &&
+        ('userRole' in data) && isValidString(data.userRole, 1, 64) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'collegeName', 250) &&
+        ('approverTarget' in data) && data.approverTarget in ['COLLEGE_ADMIN', 'OFFICIAL_OWNER'] &&
+        ('category' in data) && isValidString(data.category, 1, 64) &&
+        ('subject' in data) && isValidString(data.subject, 1, 300) &&
+        ('description' in data) && isValidString(data.description, 1, 10000) &&
+        ('priority' in data) && data.priority in ['LOW', 'MEDIUM', 'HIGH'] &&
+        isValidOptionalString(data, 'attachmentDataUrl', 750000) &&
+        ('status' in data) && data.status in ['SUBMITTED', 'UNDER_REVIEW', 'IN_PROGRESS', 'RESOLVED', 'REJECTED'] &&
+        isValidOptionalString(data, 'adminResponse', 5000) &&
+        isValidOptionalString(data, 'rejectionReason', 2000) &&
+        isValidOptionalString(data, 'reviewedByUid', 128) &&
+        isValidOptionalString(data, 'reviewedByName', 200) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt');
+    }
+
+    function isValidFeedbackResponse(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('feedbackId' in data) && isValidString(data.feedbackId, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        ('responderUid' in data) && isValidString(data.responderUid, 1, 128) &&
+        ('responderName' in data) && isValidString(data.responderName, 1, 200) &&
+        ('responderRole' in data) && isValidString(data.responderRole, 1, 64) &&
+        ('status' in data) && isValidString(data.status, 1, 64) &&
+        ('message' in data) && isValidString(data.message, 1, 5000) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidAnnouncement(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        ('message' in data) && isValidString(data.message, 1, 10000) &&
+        ('category' in data) && isValidString(data.category, 1, 64) &&
+        isValidOptionalString(data, 'audienceScope', 64) &&
+        isValidOptionalString(data, 'targetCollegeId', 128) &&
+        isValidOptionalString(data, 'targetCollegeName', 250) &&
+        isValidOptionalList(data, 'targetRoles', 20) &&
+        isValidOptionalList(data, 'customEmails', 500) &&
+        isValidOptionalString(data, 'audiencePreset', 64) &&
+        isValidOptionalString(data, 'publishedByUid', 128) &&
+        isValidOptionalString(data, 'publishedByEmail', 254) &&
+        isValidOptionalString(data, 'publishedByName', 200) &&
+        isValidOptionalBool(data, 'active') &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidPlatformUpdate(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        isValidOptionalString(data, 'version', 64) &&
+        isValidOptionalString(data, 'releaseNotes', 10000) &&
+        isValidOptionalString(data, 'updateType', 100) &&
+        isValidOptionalString(data, 'updateTypeCode', 64) &&
+        isValidOptionalString(data, 'audience', 200) &&
+        isValidOptionalString(data, 'audienceCode', 64) &&
+        isValidOptionalString(data, 'targetCollegeId', 128) &&
+        isValidOptionalString(data, 'targetCollegeName', 250) &&
+        isValidOptionalList(data, 'targetRoles', 20) &&
+        isValidOptionalString(data, 'publishedByUid', 128) &&
+        isValidOptionalString(data, 'publishedByEmail', 254) &&
+        isValidOptionalString(data, 'publishedByRole', 64) &&
+        isValidOptionalBool(data, 'published') &&
+        isValidOptionalBool(data, 'active') &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'timestamp');
+    }
+
+    function isValidNotification(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'announcementId', 128) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        ('message' in data) && isValidString(data.message, 1, 5000) &&
+        isValidOptionalString(data, 'type', 64) &&
+        isValidOptionalString(data, 'category', 64) &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        isValidOptionalList(data, 'targetCollegeIds', 500) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'recipientRole', 128) &&
+        isValidOptionalList(data, 'targetRoles', 20) &&
+        isValidOptionalList(data, 'customUserEmails', 500) &&
+        isValidOptionalString(data, 'targetUserUid', 128) &&
+        isValidOptionalString(data, 'senderRole', 64) &&
+        isValidOptionalString(data, 'senderName', 200) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidUserNotification(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('userUid' in data) && isValidString(data.userUid, 1, 128) &&
+        ('notificationId' in data) && isValidString(data.notificationId, 1, 128) &&
+        ('read' in data) && data.read is bool &&
+        isValidOptionalTimestampOrNumber(data, 'readAt') &&
+        isValidOptionalBool(data, 'cleared');
+    }
+
+    function isValidLeaveRequest(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'leaveId', 128) &&
+        isValidOptionalString(data, 'requestId', 128) &&
+        isValidOptionalString(data, 'applicantId', 128) &&
+        isValidOptionalString(data, 'applicantUid', 128) &&
+        isValidOptionalString(data, 'applicantName', 200) &&
+        isValidOptionalString(data, 'applicantRole', 64) &&
+        isValidOptionalString(data, 'startDate', 64) &&
+        isValidOptionalString(data, 'endDate', 64) &&
+        isValidOptionalString(data, 'reason', 3000) &&
+        isValidOptionalString(data, 'status', 64) &&
+        isValidOptionalString(data, 'substitutedFacultyId', 128) &&
+        isValidOptionalString(data, 'substitutedFacultyName', 200) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidDiscussionPost(data) {
+      return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'postId', 128) &&
+        isValidOptionalString(data, 'authorUid', 128) &&
+        isValidOptionalString(data, 'authorName', 200) &&
+        isValidOptionalString(data, 'authorRole', 64) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        ('content' in data) && isValidString(data.content, 1, 10000) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt');
+    }
+
+    function isValidReminder(data) {
+      return isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'collegeId', 128) &&
+        isValidOptionalString(data, 'userUid', 128) &&
+        isValidOptionalString(data, 'uid', 128) &&
+        ('title' in data) && isValidString(data.title, 1, 300) &&
+        isValidOptionalString(data, 'dateTime', 128) &&
+        isValidOptionalBool(data, 'completed');
+    }
+
+    // ===============================================================
+    // Collection Level Rules
+    // ===============================================================
+
+    // Users Collection
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isValidUser(request.resource.data) && (
+        isOfficialOwner() ||
+        (isAuthenticated() && request.auth.uid == userId && !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER'])) ||
+        (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId) && !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+      );
+      allow update: if isValidUser(request.resource.data) && (
+        isOfficialOwner() ||
+        (isAuthenticated() &&
+          request.auth.uid == userId &&
+          (!('role' in resource.data) || request.resource.data.role == resource.data.role) &&
+          (!('collegeId' in resource.data) || (('collegeId' in request.resource.data) && request.resource.data.collegeId == resource.data.collegeId)) &&
+          (!('active' in resource.data) || resource.data.active != false || (('active' in request.resource.data) && request.resource.data.active == false)) &&
+          (!('deleted' in resource.data) || resource.data.deleted != true || (('deleted' in request.resource.data) && request.resource.data.deleted == true))) ||
+        (isCollegeAdmin() &&
+          ('collegeId' in resource.data) &&
+          isSameCollege(resource.data.collegeId) &&
+          ('collegeId' in request.resource.data) &&
+          isSameCollege(request.resource.data.collegeId) &&
+          (!('role' in resource.data) || !(resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN'])) &&
+          !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+      );
+      allow delete: if isOfficialOwner() || (
+        isCollegeAdmin() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (!('role' in resource.data) || !(resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+      );
+    }
+
+    // Official Owners Collection
+    match /officialOwners/{ownerId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ownerId == request.auth.uid ||
+          ('email' in resource.data && resource.data.email is string && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+        )
+      );
+      allow create, update: if isOfficialOwner() && isValidOfficialOwner(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    // Multi-tenant Colleges Collection (pre-auth read required for login badge & duplicate check)
+    match /colleges/{collegeId} {
+      allow read: if true;
+      allow create: if isAuthenticated() &&
+        isValidCollege(request.resource.data) &&
+        (isOfficialOwner() || request.resource.data.active == false);
+      allow update: if isValidCollege(request.resource.data) && (
+        isOfficialOwner() ||
+        (isCollegeAdmin() &&
+          isSameCollege(collegeId) &&
+          ('active' in resource.data) &&
+          resource.data.active == true &&
+          request.resource.data.active == true &&
+          (!('subscriptionStatus' in resource.data) || (('subscriptionStatus' in request.resource.data) && request.resource.data.subscriptionStatus == resource.data.subscriptionStatus)))
+      );
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && isSameCollege(collegeId) && ('active' in resource.data) && resource.data.active == true);
+    }
+
+    // Public Platform Config & Subscription Plans (required on public College Registration page)
+    match /platformConfig/{docId} {
+      allow read: if true;
+      allow create, update: if isOfficialOwner() && isValidPlatformConfig(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /subscriptionPlans/{planId} {
+      allow read: if true;
+      allow create, update: if isOfficialOwner() && isValidSubscriptionPlan(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    // College Onboarding Registrations & Payments
+    match /collegeRegistrations/{regId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('adminUid' in resource.data && resource.data.adminUid == request.auth.uid) ||
+          ('collegeId' in resource.data && resource.data.collegeId == userCollegeId())
+        )
+      );
+      allow create: if isAuthenticated() &&
+        isValidCollegeRegistration(request.resource.data) &&
+        (isOfficialOwner() || (
+          request.resource.data.paymentStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION'] &&
+          request.resource.data.subscriptionStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION']
+        ));
+      allow update: if isOfficialOwner() && isValidCollegeRegistration(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /collegePayments/{payId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('adminUid' in resource.data && resource.data.adminUid == request.auth.uid) ||
+          ('collegeId' in resource.data && resource.data.collegeId == userCollegeId())
+        )
+      );
+      allow create: if isAuthenticated() &&
+        isValidCollegePayment(request.resource.data) &&
+        (isOfficialOwner() || (
+          request.resource.data.paymentStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION'] &&
+          request.resource.data.subscriptionStatus in ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION']
+        ));
+      allow update: if isOfficialOwner() && isValidCollegePayment(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    // Subscription Records & Owner Audit Logs
+    match /subscriptionRecords/{subId} {
+      allow read: if isOfficialOwner() || (isCollegeAdmin() && 'collegeId' in resource.data && resource.data.collegeId == userCollegeId());
+      allow create, update: if isOfficialOwner() && isValidSubscriptionRecord(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /ownerAuditLogs/{logId} {
+      allow read: if isOfficialOwner() || (isCollegeAdmin() && 'collegeId' in resource.data && resource.data.collegeId == userCollegeId());
+      allow create, update: if isOfficialOwner() && isValidOwnerAuditLog(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    // ===============================================================
+    // Tenant-Isolated Academic & Master Data Collections
+    // ===============================================================
+
+    match /departments/{deptId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /semesters/{semesterId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /sections/{sectionId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /subjects/{subjectId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /classrooms/{classroomId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /laboratories/{labId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /faculty/{facultyId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /students/{studentId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /classAssignments/{assignmentId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /classSessions/{sessionId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidClassSession(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidClassSession(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /timetables/{timetableId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /exams/{examId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /iaTimetables/{iaId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /analyticsReports/{reportId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /syllabi/{syllabusId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /schedules/{scheduleId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && (isSameCollege(scheduleId) || ('collegeId' in resource.data && isSameCollege(resource.data.collegeId))));
+      allow create, update: if (isOfficialOwner() || (isCollegeAdmin() && (isSameCollege(scheduleId) || ('collegeId' in request.resource.data && isSameCollege(request.resource.data.collegeId))))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && (isSameCollege(scheduleId) || ('collegeId' in resource.data && isSameCollege(resource.data.collegeId))));
+    }
+
+    match /user_invitations/{inviteId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          (isCollegeAdmin() && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
+          ('email' in resource.data && resource.data.email is string && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+        )
+      );
+      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    // Attendance, Resources, Leave Requests, Substitutions, Discussion Forum, Reminders
+    match /attendance/{attendanceId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /resources/{resourceId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /leaveRequests/{leaveId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher() || isStudent()) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidLeaveRequest(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidLeaveRequest(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /substitutions/{subId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher()) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /discussionPosts/{postId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow create: if (isOfficialOwner() || (isAuthenticated() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId) && (!('authorUid' in request.resource.data) || request.resource.data.authorUid == request.auth.uid))) && isValidDiscussionPost(request.resource.data);
+      allow update: if (isOfficialOwner() || ((isCollegeAdmin() || isTeacher() || ('authorUid' in resource.data && resource.data.authorUid == request.auth.uid)) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidDiscussionPost(request.resource.data);
+      allow delete: if isOfficialOwner() || ((isCollegeAdmin() || isTeacher() || ('authorUid' in resource.data && resource.data.authorUid == request.auth.uid)) && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+    }
+
+    match /reminders/{reminderId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid)
+        )
+      );
+      allow create: if isAuthenticated() && (
+        ('userUid' in request.resource.data && request.resource.data.userUid == request.auth.uid) ||
+        ('uid' in request.resource.data && request.resource.data.uid == request.auth.uid)
+      ) && isValidReminder(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid && ('userUid' in request.resource.data) && request.resource.data.userUid == request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid && ('uid' in request.resource.data) && request.resource.data.uid == request.auth.uid)
+        )
+      )) && isValidReminder(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid)
+        )
+      );
+    }
+
+    // ===============================================================
+    // Assessments, Quizzes, Submissions & Attempts
+    // ===============================================================
+
+    match /assignments/{assignmentId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || isTeacher() || isEligibleStudentForAssessment(resource.data))
+      );
+      allow create: if (isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in request.resource.data) && request.resource.data.teacherUid == request.auth.uid))
+      )) && isValidAssignment(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in resource.data) && resource.data.teacherUid == request.auth.uid && ('teacherUid' in request.resource.data) && request.resource.data.teacherUid == request.auth.uid))
+      )) && isValidAssignment(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in resource.data) && resource.data.teacherUid == request.auth.uid))
+      );
+    }
+
+    match /quizzes/{quizId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || isTeacher() || isEligibleStudentForAssessment(resource.data))
+      );
+      allow create: if (isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in request.resource.data) && request.resource.data.teacherUid == request.auth.uid))
+      )) && isValidQuiz(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in resource.data) && resource.data.teacherUid == request.auth.uid && ('teacherUid' in request.resource.data) && request.resource.data.teacherUid == request.auth.uid))
+      )) && isValidQuiz(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || (isTeacher() && ('teacherUid' in resource.data) && resource.data.teacherUid == request.auth.uid))
+      );
+    }
+
+    match /assignmentSubmissions/{subId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('studentUid' in resource.data && resource.data.studentUid == request.auth.uid) ||
+          ((isCollegeAdmin() || isTeacher()) && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId))
+        )
+      );
+      allow create: if (isOfficialOwner() || (
+        isStudent() &&
+        ('studentUid' in request.resource.data) &&
+        request.resource.data.studentUid == request.auth.uid &&
+        (!('collegeId' in request.resource.data) || isSameCollege(request.resource.data.collegeId)) &&
+        request.resource.data.status == 'SUBMITTED' &&
+        !('marks' in request.resource.data)
+      )) && isValidAssignmentSubmission(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      )) && isValidAssignmentSubmission(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      );
+    }
+
+    match /quizAttempts/{attemptId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('studentId' in resource.data && resource.data.studentId == request.auth.uid) ||
+          ((isCollegeAdmin() || isTeacher()) && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId))
+        )
+      );
+      allow create: if (isOfficialOwner() || (
+        (isStudent() || isTeacher()) &&
+        ('studentId' in request.resource.data) &&
+        request.resource.data.studentId == request.auth.uid &&
+        (!('collegeId' in request.resource.data) || isSameCollege(request.resource.data.collegeId))
+      )) && isValidQuizAttempt(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      )) && isValidQuizAttempt(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      );
+    }
+
+    match /quiz_attempts/{attemptId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('studentId' in resource.data && resource.data.studentId == request.auth.uid) ||
+          ((isCollegeAdmin() || isTeacher()) && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId))
+        )
+      );
+      allow create: if (isOfficialOwner() || (
+        (isStudent() || isTeacher()) &&
+        ('studentId' in request.resource.data) &&
+        request.resource.data.studentId == request.auth.uid &&
+        (!('collegeId' in request.resource.data) || isSameCollege(request.resource.data.collegeId))
+      )) && isValidQuizAttempt(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      )) && isValidQuizAttempt(request.resource.data);
+      allow delete: if isOfficialOwner() || (
+        (isCollegeAdmin() || isTeacher()) &&
+        (!('collegeId' in resource.data) || isSameCollege(resource.data.collegeId))
+      );
+    }
+
+    // ===============================================================
+    // Profile Change Requests & Feedback / Support
+    // ===============================================================
+
+    match /profile_change_requests/{reqId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid) ||
+          (isCollegeAdmin() &&
+            ('collegeId' in resource.data) &&
+            isSameCollege(resource.data.collegeId) &&
+            (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+            (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER'))
+        )
+      );
+      allow create: if isAuthenticated() &&
+        ('userUid' in request.resource.data) &&
+        request.resource.data.userUid == request.auth.uid &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        request.resource.data.status == 'PENDING' &&
+        isValidProfileChangeRequest(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isCollegeAdmin() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+        (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER')
+      )) &&
+        isValidProfileChangeRequest(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'collegeId', 'userUid', 'userRole', 'approverTarget', 'fieldName', 'previousValue', 'requestedValue', 'createdAt']);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /feedbackRequests/{fbId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid) ||
+          (isCollegeAdmin() &&
+            ('collegeId' in resource.data) &&
+            isSameCollege(resource.data.collegeId) &&
+            (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+            (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER'))
+        )
+      );
+      allow create: if isAuthenticated() &&
+        ('userUid' in request.resource.data) &&
+        request.resource.data.userUid == request.auth.uid &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        request.resource.data.status == 'SUBMITTED' &&
+        isValidFeedbackRequest(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isCollegeAdmin() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+        (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER')
+      )) &&
+        isValidFeedbackRequest(request.resource.data) &&
+        areImmutableFieldsUnchanged(['id', 'userUid', 'userRole', 'collegeId', 'approverTarget', 'createdAt']);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /feedbackResponses/{respId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('userUid' in resource.data && resource.data.userUid == request.auth.uid) ||
+          ('responderUid' in resource.data && resource.data.responderUid == request.auth.uid) ||
+          (isCollegeAdmin() &&
+            ('collegeId' in resource.data) &&
+            isSameCollege(resource.data.collegeId) &&
+            (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+            (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER')) ||
+          ('feedbackId' in resource.data &&
+            resource.data.feedbackId is string &&
+            resource.data.feedbackId.size() > 0 &&
+            exists(/databases/$(database)/documents/feedbackRequests/$(resource.data.feedbackId)) &&
+            get(/databases/$(database)/documents/feedbackRequests/$(resource.data.feedbackId)).data.userUid == request.auth.uid)
+        )
+      );
+      allow create: if isAuthenticated() &&
+        (isOfficialOwner() || ('responderUid' in request.resource.data && request.resource.data.responderUid == request.auth.uid)) &&
+        isValidFeedbackResponse(request.resource.data);
+      allow update: if (isOfficialOwner() || (
+        isCollegeAdmin() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (!('userRole' in resource.data) || resource.data.userRole != 'COLLEGE_ADMIN') &&
+        (!('approverTarget' in resource.data) || resource.data.approverTarget != 'OFFICIAL_OWNER')
+      )) && isValidFeedbackResponse(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    // ===============================================================
+    // Announcements, Platform Updates & Notifications
+    // ===============================================================
+
+    match /announcements/{annId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOfficialOwner() && isValidAnnouncement(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /platformUpdates/{updateId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isOfficialOwner() && isValidPlatformUpdate(request.resource.data);
+      allow delete: if isOfficialOwner();
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated();
+      allow create, update: if isAuthenticated() && isValidNotification(request.resource.data);
+      allow delete: if isOfficialOwner() || (isCollegeAdmin() && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId));
+    }
+
+    match /userNotifications/{stateId} {
+      allow read: if isOfficialOwner() || (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid);
+      allow create: if (isOfficialOwner() || (isAuthenticated() && 'userUid' in request.resource.data && request.resource.data.userUid == request.auth.uid)) && isValidUserNotification(request.resource.data);
+      allow update: if (isOfficialOwner() || (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid && 'userUid' in request.resource.data && request.resource.data.userUid == request.auth.uid)) && isValidUserNotification(request.resource.data);
+      allow delete: if isOfficialOwner() || (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid);
+    }
+
+    // Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

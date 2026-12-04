@@ -51,6 +51,19 @@ export async function fetchAllCollection<T>(colName: string): Promise<T[]> {
   return snap.docs.map((d) => ({ ...d.data(), id: (d.data() as any).id || d.id } as T));
 }
 
+export async function fetchCollectionWhere<T>(
+  colName: string,
+  field: string,
+  value: string
+): Promise<T[]> {
+  const snap = await getDocs(query(collection(db, colName), where(field, '==', value)));
+  return snap.docs.map((d) => {
+    const obj = { ...d.data(), id: (d.data() as any).id || d.id } as T;
+    if (obj && typeof obj === 'object') docIdRegistry.set(obj as object, d.id);
+    return obj;
+  });
+}
+
 export function subscribeCollection<T>(
   colName: string,
   collegeId: string | undefined,

@@ -16,7 +16,7 @@ import {
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { detectCurrentClass } from '../../engine/academicEngines';
-import { fetchCollection, saveDocument } from '../../services/firestoreService';
+import { fetchCollection, fetchCollectionWhere, saveDocument } from '../../services/firestoreService';
 import {
   Assignment,
   AssignmentSubmission,
@@ -640,7 +640,9 @@ export function StudentAssignmentsPage() {
   const load = async () => {
     const [ass, subs] = await Promise.all([
       fetchCollection<Assignment>(COLLECTIONS.ASSIGNMENTS, collegeId),
-      fetchCollection<AssignmentSubmission>(COLLECTIONS.ASSIGNMENT_SUBMISSIONS),
+      currentUser?.uid
+        ? fetchCollectionWhere<AssignmentSubmission>(COLLECTIONS.ASSIGNMENT_SUBMISSIONS, 'studentUid', currentUser.uid)
+        : Promise.resolve([] as AssignmentSubmission[]),
     ]);
     const filtered = ass.filter((a) =>
       isStudentEligibleForAssessment(a, {
@@ -746,7 +748,9 @@ export function StudentQuizzesPage() {
   const load = async () => {
     const [qz, att] = await Promise.all([
       fetchCollection<Quiz>(COLLECTIONS.QUIZZES, collegeId),
-      fetchCollection<QuizAttempt>(COLLECTIONS.QUIZ_ATTEMPTS),
+      currentUser?.uid
+        ? fetchCollectionWhere<QuizAttempt>(COLLECTIONS.QUIZ_ATTEMPTS, 'studentId', currentUser.uid)
+        : Promise.resolve([] as QuizAttempt[]),
     ]);
     const eligible = qz.filter((q) =>
       isStudentEligibleForAssessment(q, {
