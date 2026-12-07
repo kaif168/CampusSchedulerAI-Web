@@ -210,10 +210,10 @@ export function AboutPage() {
             <ArrowLeft size={15} /> Back to Portal Sign In
           </Link>
           <Link
-            to="/college-register"
+            to="/register"
             className="px-3.5 py-2 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold"
           >
-            Register College / Get Access
+            Create New Account
           </Link>
         </div>
         <AboutContent />

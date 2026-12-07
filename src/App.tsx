@@ -1,6 +1,8 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { ThemeProvider } from './context/ThemeContext';
+import { PersistentDashboardLayout } from './components/Layout';
 import { LoginPage } from './pages/auth/LoginPage';
 import { OfficialLoginPage } from './pages/auth/OfficialLoginPage';
 import { ForgotPasswordPage, RegisterPage } from './pages/auth/RegisterPage';
@@ -37,6 +39,7 @@ import {
 import {
   AdminAttendanceAuditPage,
   AdminProfileChangeRequestsPage,
+  AdminRegistrationRequestsPage,
   AdminReportsPage,
   AdminSubstitutionPage,
   DataReconciliationPage,
@@ -143,92 +146,98 @@ function RootRedirect() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<RootRedirect />} />
-          <Route path="/login" element={<LoginPage />} />
-          <Route path="/official-login" element={<OfficialLoginPage />} />
-          <Route path="/register" element={<RegisterPage />} />
-          <Route path="/college-register" element={<CollegeRegisterPage />} />
-          <Route path="/forgot-password" element={<ForgotPasswordPage />} />
-          <Route path="/about" element={<AboutPage />} />
+    <ThemeProvider>
+      <AuthProvider>
+        <BrowserRouter>
+          <Routes>
+            <Route path="/" element={<RootRedirect />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/official-login" element={<OfficialLoginPage />} />
+            <Route path="/register" element={<RegisterPage />} />
+            <Route path="/college-register" element={<CollegeRegisterPage />} />
+            <Route path="/forgot-password" element={<ForgotPasswordPage />} />
+            <Route path="/about" element={<AboutPage />} />
 
-          {/* Official Owner Routes */}
-          <Route path="/owner" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerDashboardPage /></ProtectedRoute>} />
-          <Route path="/owner/colleges" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><CollegeManagementPage /></ProtectedRoute>} />
-          <Route path="/owner/admins" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAdminManagementPage /></ProtectedRoute>} />
-          <Route path="/owner/teachers" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerTeacherManagementPage /></ProtectedRoute>} />
-          <Route path="/owner/students" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerStudentManagementPage /></ProtectedRoute>} />
-          <Route path="/owner/payments" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerPaymentDashboardPage /></ProtectedRoute>} />
-          <Route path="/owner/profile-requests" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerProfileChangeRequestsPage /></ProtectedRoute>} />
-          <Route path="/owner/feedback" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerFeedbackSupportPage /></ProtectedRoute>} />
-          <Route path="/owner/access" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAccessManagementPage /></ProtectedRoute>} />
-          <Route path="/owner/updates" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><PlatformUpdatesPage /></ProtectedRoute>} />
-          <Route path="/owner/analytics" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAnalyticsPage /></ProtectedRoute>} />
-          <Route path="/owner/governance" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><SystemGovernancePage /></ProtectedRoute>} />
+            {/* Persistent Authenticated Dashboard Shell — prevents sidebar/header remounts across navigation */}
+            <Route element={<PersistentDashboardLayout />}>
+              {/* Official Owner Routes */}
+              <Route path="/owner" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerDashboardPage /></ProtectedRoute>} />
+              <Route path="/owner/colleges" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><CollegeManagementPage /></ProtectedRoute>} />
+              <Route path="/owner/admins" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAdminManagementPage /></ProtectedRoute>} />
+              <Route path="/owner/teachers" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerTeacherManagementPage /></ProtectedRoute>} />
+              <Route path="/owner/students" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerStudentManagementPage /></ProtectedRoute>} />
+              <Route path="/owner/payments" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerPaymentDashboardPage /></ProtectedRoute>} />
+              <Route path="/owner/profile-requests" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerProfileChangeRequestsPage /></ProtectedRoute>} />
+              <Route path="/owner/feedback" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerFeedbackSupportPage /></ProtectedRoute>} />
+              <Route path="/owner/access" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAccessManagementPage /></ProtectedRoute>} />
+              <Route path="/owner/updates" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><PlatformUpdatesPage /></ProtectedRoute>} />
+              <Route path="/owner/analytics" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><OwnerAnalyticsPage /></ProtectedRoute>} />
+              <Route path="/owner/governance" element={<ProtectedRoute allowedRoles={['OFFICIAL_OWNER']}><SystemGovernancePage /></ProtectedRoute>} />
 
-          {/* College Admin Routes */}
-          <Route path="/admin" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminDashboardPage /></ProtectedRoute>} />
-          <Route path="/admin/generator" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><TimetableGeneratorPage /></ProtectedRoute>} />
-          <Route path="/admin/timetables" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><TimetableManagementPage /></ProtectedRoute>} />
-          <Route path="/admin/class-assignments" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ClassAssignmentPage /></ProtectedRoute>} />
-          <Route path="/admin/faculty" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><FacultyManagementPage /></ProtectedRoute>} />
-          <Route path="/admin/students" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><StudentManagementPage /></ProtectedRoute>} />
-          <Route path="/admin/subjects" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><SubjectManagementPage /></ProtectedRoute>} />
-          <Route path="/admin/rooms" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><RoomsAndLabsPage /></ProtectedRoute>} />
-          <Route path="/admin/structure" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AcademicStructurePage /></ProtectedRoute>} />
-          <Route path="/admin/import" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><BulkImportPage /></ProtectedRoute>} />
-          <Route path="/admin/attendance" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminAttendanceAuditPage /></ProtectedRoute>} />
-          <Route path="/admin/substitution" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminSubstitutionPage /></ProtectedRoute>} />
-          <Route path="/admin/profile-requests" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminProfileChangeRequestsPage /></ProtectedRoute>} />
-          <Route path="/admin/exams" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ExamAndIASchedulingPage /></ProtectedRoute>} />
-          <Route path="/admin/reports" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminReportsPage /></ProtectedRoute>} />
-          <Route path="/admin/notifications" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><NotificationBroadcastPage /></ProtectedRoute>} />
-          <Route path="/admin/feedback" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminFeedbackManagementPage /></ProtectedRoute>} />
-          <Route path="/admin/reconciliation" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><DataReconciliationPage /></ProtectedRoute>} />
+              {/* College Admin Routes */}
+              <Route path="/admin" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminDashboardPage /></ProtectedRoute>} />
+              <Route path="/admin/registrations" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminRegistrationRequestsPage /></ProtectedRoute>} />
+              <Route path="/admin/generator" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><TimetableGeneratorPage /></ProtectedRoute>} />
+              <Route path="/admin/timetables" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><TimetableManagementPage /></ProtectedRoute>} />
+              <Route path="/admin/class-assignments" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ClassAssignmentPage /></ProtectedRoute>} />
+              <Route path="/admin/faculty" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><FacultyManagementPage /></ProtectedRoute>} />
+              <Route path="/admin/students" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><StudentManagementPage /></ProtectedRoute>} />
+              <Route path="/admin/subjects" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><SubjectManagementPage /></ProtectedRoute>} />
+              <Route path="/admin/rooms" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><RoomsAndLabsPage /></ProtectedRoute>} />
+              <Route path="/admin/structure" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AcademicStructurePage /></ProtectedRoute>} />
+              <Route path="/admin/import" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><BulkImportPage /></ProtectedRoute>} />
+              <Route path="/admin/attendance" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminAttendanceAuditPage /></ProtectedRoute>} />
+              <Route path="/admin/substitution" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminSubstitutionPage /></ProtectedRoute>} />
+              <Route path="/admin/profile-requests" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminProfileChangeRequestsPage /></ProtectedRoute>} />
+              <Route path="/admin/exams" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ExamAndIASchedulingPage /></ProtectedRoute>} />
+              <Route path="/admin/reports" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminReportsPage /></ProtectedRoute>} />
+              <Route path="/admin/notifications" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><NotificationBroadcastPage /></ProtectedRoute>} />
+              <Route path="/admin/feedback" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminFeedbackManagementPage /></ProtectedRoute>} />
+              <Route path="/admin/reconciliation" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><DataReconciliationPage /></ProtectedRoute>} />
 
-          {/* Teacher Routes */}
-          <Route path="/teacher" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherDashboardPage /></ProtectedRoute>} />
-          <Route path="/teacher/timetable" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherTimetablePage /></ProtectedRoute>} />
-          <Route path="/teacher/subjects" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherSubjectsPage /></ProtectedRoute>} />
-          <Route path="/teacher/students" element={<ProtectedRoute allowedRoles={['TEACHER']}><StudentManagementPage teacherMode /></ProtectedRoute>} />
-          <Route path="/teacher/attendance" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAttendancePage /></ProtectedRoute>} />
-          <Route path="/teacher/assignments" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAssignmentsPage /></ProtectedRoute>} />
-          <Route path="/teacher/resources" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherResourcesPage /></ProtectedRoute>} />
-          <Route path="/teacher/quizzes" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherQuizzesPage /></ProtectedRoute>} />
-          <Route path="/teacher/gradebook" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherGradebookPage /></ProtectedRoute>} />
-          <Route path="/teacher/workload" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherWorkloadAvailabilityPage /></ProtectedRoute>} />
-          <Route path="/teacher/leave" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherLeavePage /></ProtectedRoute>} />
-          <Route path="/teacher/calendar" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherCalendarPage /></ProtectedRoute>} />
-          <Route path="/teacher/assistant" element={<ProtectedRoute allowedRoles={['TEACHER']}><AiAssistantPage /></ProtectedRoute>} />
+              {/* Teacher Routes */}
+              <Route path="/teacher" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherDashboardPage /></ProtectedRoute>} />
+              <Route path="/teacher/timetable" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherTimetablePage /></ProtectedRoute>} />
+              <Route path="/teacher/subjects" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherSubjectsPage /></ProtectedRoute>} />
+              <Route path="/teacher/students" element={<ProtectedRoute allowedRoles={['TEACHER']}><StudentManagementPage teacherMode /></ProtectedRoute>} />
+              <Route path="/teacher/attendance" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAttendancePage /></ProtectedRoute>} />
+              <Route path="/teacher/assignments" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAssignmentsPage /></ProtectedRoute>} />
+              <Route path="/teacher/resources" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherResourcesPage /></ProtectedRoute>} />
+              <Route path="/teacher/quizzes" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherQuizzesPage /></ProtectedRoute>} />
+              <Route path="/teacher/gradebook" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherGradebookPage /></ProtectedRoute>} />
+              <Route path="/teacher/workload" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherWorkloadAvailabilityPage /></ProtectedRoute>} />
+              <Route path="/teacher/leave" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherLeavePage /></ProtectedRoute>} />
+              <Route path="/teacher/calendar" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherCalendarPage /></ProtectedRoute>} />
+              <Route path="/teacher/assistant" element={<ProtectedRoute allowedRoles={['TEACHER']}><AiAssistantPage /></ProtectedRoute>} />
 
-          {/* Student Routes */}
-          <Route path="/student" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentDashboardPage /></ProtectedRoute>} />
-          <Route path="/student/timetable" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentTimetablePage /></ProtectedRoute>} />
-          <Route path="/student/attendance" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAttendancePage /></ProtectedRoute>} />
-          <Route path="/student/academics" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAcademicsPage /></ProtectedRoute>} />
-          <Route path="/student/overview" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentOverviewPage /></ProtectedRoute>} />
-          <Route path="/student/syllabus" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSyllabusPage /></ProtectedRoute>} />
-          <Route path="/student/coursework" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentCourseWorkPage /></ProtectedRoute>} />
-          <Route path="/student/subjects" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSubjectsPage /></ProtectedRoute>} />
-          <Route path="/student/assignments" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAssignmentsPage /></ProtectedRoute>} />
-          <Route path="/student/quizzes" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentQuizzesPage /></ProtectedRoute>} />
-          <Route path="/student/resources" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentResourcesPage /></ProtectedRoute>} />
-          <Route path="/student/exams" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentExamsPage /></ProtectedRoute>} />
-          <Route path="/student/leave" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentLeavePage /></ProtectedRoute>} />
-          <Route path="/student/assistant" element={<ProtectedRoute allowedRoles={['STUDENT']}><AiAssistantPage /></ProtectedRoute>} />
+              {/* Student Routes */}
+              <Route path="/student" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentDashboardPage /></ProtectedRoute>} />
+              <Route path="/student/timetable" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentTimetablePage /></ProtectedRoute>} />
+              <Route path="/student/attendance" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAttendancePage /></ProtectedRoute>} />
+              <Route path="/student/academics" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAcademicsPage /></ProtectedRoute>} />
+              <Route path="/student/overview" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentOverviewPage /></ProtectedRoute>} />
+              <Route path="/student/syllabus" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSyllabusPage /></ProtectedRoute>} />
+              <Route path="/student/coursework" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentCourseWorkPage /></ProtectedRoute>} />
+              <Route path="/student/subjects" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSubjectsPage /></ProtectedRoute>} />
+              <Route path="/student/assignments" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAssignmentsPage /></ProtectedRoute>} />
+              <Route path="/student/quizzes" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentQuizzesPage /></ProtectedRoute>} />
+              <Route path="/student/resources" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentResourcesPage /></ProtectedRoute>} />
+              <Route path="/student/exams" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentExamsPage /></ProtectedRoute>} />
+              <Route path="/student/leave" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentLeavePage /></ProtectedRoute>} />
+              <Route path="/student/assistant" element={<ProtectedRoute allowedRoles={['STUDENT']}><AiAssistantPage /></ProtectedRoute>} />
 
-          {/* Shared Authenticated Routes */}
-          <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
-          <Route path="/discussion" element={<ProtectedRoute><DiscussionForumPage /></ProtectedRoute>} />
-          <Route path="/feedback" element={<ProtectedRoute><FeedbackSupportPage /></ProtectedRoute>} />
-          <Route path="/settings" element={<ProtectedRoute><SettingsAndProfilePage /></ProtectedRoute>} />
-          <Route path="/help" element={<ProtectedRoute><HelpCenterPage /></ProtectedRoute>} />
+              {/* Shared Authenticated Routes */}
+              <Route path="/notifications" element={<ProtectedRoute><NotificationsPage /></ProtectedRoute>} />
+              <Route path="/discussion" element={<ProtectedRoute><DiscussionForumPage /></ProtectedRoute>} />
+              <Route path="/feedback" element={<ProtectedRoute><FeedbackSupportPage /></ProtectedRoute>} />
+              <Route path="/settings" element={<ProtectedRoute><SettingsAndProfilePage /></ProtectedRoute>} />
+              <Route path="/help" element={<ProtectedRoute><HelpCenterPage /></ProtectedRoute>} />
+            </Route>
 
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </BrowserRouter>
-    </AuthProvider>
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </BrowserRouter>
+      </AuthProvider>
+    </ThemeProvider>
   );
 }

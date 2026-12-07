@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState } from 'react';
+import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
 import {
   User as FirebaseUser,
   onAuthStateChanged,
@@ -36,7 +36,18 @@ interface AuthContextValue {
     role: string;
     collegeId: string;
     collegeName: string;
-  }) => Promise<User>;
+    departmentId?: string;
+    departmentName?: string;
+    subjectName?: string;
+    designation?: string;
+    qualification?: string;
+    employeeId?: string;
+    usn?: string;
+    semester?: string;
+    semesterNumber?: number;
+    section?: string;
+    batch?: string;
+  }) => Promise<{ user: User; pendingApproval: boolean; message: string }>;
   sendResetEmail: (email: string) => Promise<void>;
   resendVerification: () => Promise<void>;
   refreshUserProfile: () => Promise<void>;
@@ -188,14 +199,37 @@ async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | 
     }
   }
 
-  // Enforce Deactivated / Archived account protection
-  const acctStatus = (resolvedUser.accountStatus || (resolvedUser as any).status || '').toUpperCase();
+  // Enforce strict approval, rejection, deactivation, and college activation checks
+  const acctStatus = (resolvedUser.accountStatus || (resolvedUser as any).status || '').trim().toUpperCase();
+  const approvalStatus = (resolvedUser.approvalStatus || '').trim().toLowerCase();
+  const roleUpper = (resolvedUser.role || '').trim().toUpperCase();
+
   if (resolvedUser.deleted === true || acctStatus === 'ARCHIVED') {
     throw new Error(
       'This account has been archived and removed from portal access. Contact the Platform Owner or your Administrator.'
     );
   }
-  if (resolvedUser.active === false || acctStatus === 'DEACTIVATED') {
+  if (acctStatus === 'REJECTED' || approvalStatus === 'rejected') {
+    const reasonSuffix = resolvedUser.rejectionReason
+      ? ` Reason: ${resolvedUser.rejectionReason}`
+      : '';
+    throw new Error(
+      `Your registration request was rejected by the ${
+        roleUpper === 'COLLEGE_ADMIN' ? 'Official Owner' : 'College Administrator'
+      }.${reasonSuffix}`
+    );
+  }
+  if (acctStatus === 'PENDING' || acctStatus === 'PENDING_APPROVAL' || approvalStatus === 'pending') {
+    if (roleUpper === 'COLLEGE_ADMIN') {
+      throw new Error(
+        'Your College Admin registration is pending verification and approval from the Official Owner. You can sign in once activated.'
+      );
+    }
+    throw new Error(
+      'Your account is waiting for College Admin approval. You can log in after your account has been approved.'
+    );
+  }
+  if (acctStatus === 'DEACTIVATED' || acctStatus === 'SUSPENDED' || (resolvedUser.active === false && acctStatus !== 'APPROVED' && acctStatus !== 'ACTIVE')) {
     if (
       resolvedUser.subscriptionStatus &&
       ['PAYMENT_PENDING', 'SUBMITTED_FOR_VERIFICATION', 'REJECTED'].includes(
@@ -210,7 +244,7 @@ async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | 
       );
     }
     throw new Error(
-      'Your account has been deactivated by the Platform Owner. Protected modules are blocked until reactivated.'
+      'Your account has been deactivated. Protected modules are blocked until reactivated by your College Administrator or Platform Owner.'
     );
   }
 
@@ -220,18 +254,30 @@ async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | 
   if (targetCollegeId !== 'GLOBAL_SYSTEM_OWNER') {
     const col = await resolveCollege(targetCollegeId, true);
     if (
-      resolvedUser.role?.toUpperCase() !== 'OFFICIAL_OWNER' &&
-      (col.active === false || col.subscriptionStatus === 'SUBSCRIPTION_EXPIRED' || col.subscriptionStatus === 'REJECTED')
+      roleUpper !== 'OFFICIAL_OWNER' &&
+      (col.active === false ||
+        col.subscriptionStatus === 'SUBSCRIPTION_EXPIRED' ||
+        col.subscriptionStatus === 'REJECTED' ||
+        col.subscriptionStatus === 'SUSPENDED' ||
+        col.subscriptionStatus === 'PAYMENT_PENDING' ||
+        col.subscriptionStatus === 'SUBMITTED_FOR_VERIFICATION')
     ) {
-      const stLabel = (col.subscriptionStatus || 'INACTIVE').replace(/_/g, ' ');
+      const stLabel = (col.subscriptionStatus || 'PENDING_ACTIVATION').replace(/_/g, ' ');
       throw new Error(
-        `${col.name || 'Your college'} subscription is currently ${stLabel}. Please complete payment verification or contact the Official Owner (6363351710).`
+        `${col.name || 'Your college'} is currently ${stLabel}. Dashboard access is blocked until college activation by the Official Owner (Support: 6363351710).`
       );
     }
     resolvedUser.collegeName = col.name;
     resolvedUser.collegeAddress = col.address;
     resolvedUser.collegeCode = col.code;
   }
+
+  if (resolvedUser.themePreference === 'dark' || resolvedUser.themePreference === 'light') {
+    try {
+      window.dispatchEvent(new CustomEvent('campus-theme-sync', { detail: resolvedUser.themePreference }));
+    } catch {}
+  }
+
   return resolvedUser;
 }
 
@@ -265,8 +311,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const registeringRef = useRef(false);
 
   const loadProfileForSession = async (fbUser: FirebaseUser | null) => {
+    if (registeringRef.current) {
+      return;
+    }
     if (!fbUser) {
       setFirebaseUser(null);
       setCurrentUser(null);
@@ -371,31 +421,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     role: string;
     collegeId: string;
     collegeName: string;
+    departmentId?: string;
+    departmentName?: string;
+    subjectName?: string;
+    designation?: string;
+    qualification?: string;
+    employeeId?: string;
+    usn?: string;
+    semester?: string;
+    semesterNumber?: number;
+    section?: string;
+    batch?: string;
   }) => {
     const cleanEmail = normalizeEmail(payload.email);
     const requestedRole = (payload.role || 'STUDENT').trim().toUpperCase();
-    if (requestedRole === 'OFFICIAL_OWNER') {
-      throw new Error('Official Owner accounts cannot be created via public registration.');
-    }
-
-    // Prevent duplicating existing Android / Firebase Firestore records
-    const [existingUser, existingFac, existingStu, existingOwner] = await Promise.all([
-      findDocByUidOrEmail(COLLECTIONS.USERS, '', cleanEmail),
-      findDocByUidOrEmail(COLLECTIONS.FACULTY, '', cleanEmail),
-      findDocByUidOrEmail(COLLECTIONS.STUDENTS, '', cleanEmail),
-      findDocByUidOrEmail(COLLECTIONS.OFFICIAL_OWNERS, '', cleanEmail),
-    ]);
-    if (existingUser || existingFac || existingStu || existingOwner) {
+    if (requestedRole === 'OFFICIAL_OWNER' || requestedRole === 'COLLEGE_ADMIN') {
       throw new Error(
-        'An account with this email already exists in CampusSchedulerAI. Please sign in on the Login page or use Forgot Password instead of registering again.'
+        requestedRole === 'COLLEGE_ADMIN'
+          ? 'Please complete the College Registration & Subscription workflow for College Admin.'
+          : 'Official Owner accounts cannot be created via public registration.'
       );
     }
 
     sessionStorage.setItem('campus_portal_mode', 'STANDARD');
+    registeringRef.current = true;
     let cred;
     try {
       cred = await createUserWithEmailAndPassword(auth, cleanEmail, payload.password);
     } catch (err: any) {
+      registeringRef.current = false;
       if (err?.code === 'auth/email-already-in-use') {
         throw new Error(
           'This email is already registered in Firebase Authentication. Please sign in on the Login page or reset your password.'
@@ -405,26 +459,168 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const uid = cred.user.uid;
+    const now = Date.now();
     await sendEmailVerification(cred.user).catch(() => {});
+
+    const cleanName = payload.name.trim();
+    const cleanPhone = (payload.phone || '').trim();
+    const colId = payload.collegeId || 'COLLEGE_1789406176044';
+    const colName = payload.collegeName || 'CampusSchedulerAI Institution';
+    const deptId = (payload.departmentId || 'DEP_CSE').trim();
+    const deptName = (payload.departmentName || 'Computer Science and Engineering').trim();
+    const semNum = payload.semesterNumber || Number(String(payload.semester || '1').replace(/[^0-9]/g, '')) || 1;
+    const cleanSection = (payload.section || 'A').trim().toUpperCase();
+    const cleanBatch = (payload.batch || 'ALL').trim().toUpperCase();
+    const cleanUsn = (payload.usn || '').trim().toUpperCase();
+    const cleanSubject = (payload.subjectName || '').trim();
+    const cleanEmpId = (payload.employeeId || `EMP_${uid.slice(0, 6).toUpperCase()}`).trim();
+    const reqId = `URR_${now}_${uid.slice(0, 6)}`;
+    const facDocId = `FAC_${uid}`;
+    const stuDocId = `STU_${uid}`;
 
     const user: User = {
       uid,
-      name: payload.name.trim(),
+      name: cleanName,
       email: cleanEmail,
       role: requestedRole,
-      collegeId: payload.collegeId || 'COLLEGE_1789406176044',
-      collegeName: payload.collegeName || 'HKBK College of Engineering',
-      departmentId: 'DEP_1791378689578',
-      departmentName: 'Computer Science and Engineering',
-      phone: payload.phone.trim(),
-      active: true,
-      createdAt: Date.now(),
+      collegeId: colId,
+      collegeName: colName,
+      departmentId: deptId,
+      departmentName: deptName,
+      phone: cleanPhone,
+      active: false,
+      accountStatus: 'PENDING',
+      approvalStatus: 'pending',
+      createdAt: now,
+      ...(requestedRole === 'TEACHER'
+        ? {
+            facultyId: facDocId,
+            designation: payload.designation || 'Assistant Professor',
+            qualification: payload.qualification || '',
+            specialization: cleanSubject,
+            subjects: cleanSubject ? [cleanSubject] : [],
+          }
+        : {
+            usn: cleanUsn,
+            semester: `Semester ${semNum}`,
+            sectionId: cleanSection,
+          }),
     };
 
-    await setDoc(doc(db, COLLECTIONS.USERS, uid), user);
-    setFirebaseUser(cred.user);
-    setCurrentUser(user);
-    return user;
+    try {
+      await setDoc(doc(db, COLLECTIONS.USERS, uid), user);
+
+      if (requestedRole === 'TEACHER') {
+        await setDoc(doc(db, COLLECTIONS.FACULTY, facDocId), {
+          id: facDocId,
+          uid,
+          collegeId: colId,
+          collegeName: colName,
+          departmentId: deptId,
+          departmentName: deptName,
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          employeeId: cleanEmpId,
+          designation: payload.designation || 'Assistant Professor',
+          qualification: payload.qualification || '',
+          specialization: cleanSubject,
+          subjectName: cleanSubject,
+          maxWeeklyHours: 18,
+          active: false,
+          accountStatus: 'PENDING',
+          approvalStatus: 'pending',
+          createdAt: now,
+        });
+      } else {
+        await setDoc(doc(db, COLLECTIONS.STUDENTS, stuDocId), {
+          id: stuDocId,
+          uid,
+          collegeId: colId,
+          collegeName: colName,
+          departmentId: deptId,
+          departmentName: deptName,
+          name: cleanName,
+          email: cleanEmail,
+          phone: cleanPhone,
+          usn: cleanUsn,
+          semester: semNum,
+          section: cleanSection,
+          sectionId: cleanSection,
+          batch: cleanBatch,
+          active: false,
+          accountStatus: 'PENDING',
+          approvalStatus: 'pending',
+          createdAt: now,
+        });
+      }
+
+      await setDoc(doc(db, COLLECTIONS.USER_REGISTRATION_REQUESTS, reqId), {
+        id: reqId,
+        userUid: uid,
+        fullName: cleanName,
+        name: cleanName,
+        email: cleanEmail,
+        phone: cleanPhone,
+        requestedRole,
+        role: requestedRole,
+        collegeId: colId,
+        collegeName: colName,
+        departmentId: deptId,
+        departmentName: deptName,
+        ...(requestedRole === 'TEACHER'
+          ? {
+              employeeId: cleanEmpId,
+              subjectName: cleanSubject,
+              designation: payload.designation || 'Assistant Professor',
+              qualification: payload.qualification || '',
+              facultyDocId: facDocId,
+            }
+          : {
+              usn: cleanUsn,
+              semester: `Semester ${semNum}`,
+              semesterNumber: semNum,
+              section: cleanSection,
+              batch: cleanBatch,
+              studentDocId: stuDocId,
+            }),
+        status: 'PENDING',
+        approvalStatus: 'pending',
+        createdAt: now,
+        updatedAt: now,
+      });
+
+      const notifId = `NOTIF_REG_REQ_${now}`;
+      await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+        id: notifId,
+        collegeId: colId,
+        targetCollegeIds: [colId],
+        title: `New ${requestedRole === 'TEACHER' ? 'Teacher' : 'Student'} Registration Approval Needed`,
+        message: `${cleanName} (${cleanEmail}) registered as ${requestedRole} under ${deptName}. Open User Registration Requests to Approve or Reject.`,
+        type: 'IMPORTANT',
+        category: 'IMPORTANT',
+        recipientRole: 'COLLEGE_ADMIN',
+        targetRoles: ['COLLEGE_ADMIN'],
+        senderRole: requestedRole,
+        senderName: cleanName,
+        timestamp: String(now),
+        createdAt: now,
+      });
+    } finally {
+      // Newly registered Teacher/Student must remain pending & blocked until College Admin approves
+      sessionStorage.removeItem('campus_portal_mode');
+      await signOut(auth).catch(() => {});
+      setFirebaseUser(null);
+      setCurrentUser(null);
+      registeringRef.current = false;
+    }
+
+    return {
+      user,
+      pendingApproval: true,
+      message:
+        'Registration submitted successfully. Your account is waiting for College Admin approval. You can log in after your account has been approved.',
+    };
   };
 
   const sendResetEmail = async (email: string) => {

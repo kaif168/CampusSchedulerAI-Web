@@ -51,6 +51,7 @@ rules_version = '2';
 //   - quizAttempts/{attemptId} & quiz_attempts/{attemptId}: studentId, quizId, collegeId, score
 //
 // Governance & Support:
+//   - user_registration_requests/{reqId}: userUid, collegeId, requestedRole ('TEACHER'|'STUDENT'), status, approvalStatus
 //   - profile_change_requests/{reqId}: userUid, collegeId, userRole, approverTarget, status
 //   - feedbackRequests/{fbId}, feedbackResponses/{respId}: userUid/feedbackId, collegeId, approverTarget, status
 //   - announcements/{annId}, platformUpdates/{updateId}, notifications/{notifId}, userNotifications/{stateId}, reminders/{reminderId}
@@ -298,17 +299,22 @@ service cloud.firestore {
         isValidOptionalString(data, 'photoUrl', 750000) &&
         isValidOptionalString(data, 'facultyId', 128) &&
         isValidOptionalString(data, 'accountStatus', 64) &&
+        isValidOptionalString(data, 'approvalStatus', 64) &&
+        isValidOptionalString(data, 'rejectionReason', 2000) &&
+        isValidOptionalString(data, 'approvedByUid', 128) &&
         isValidOptionalString(data, 'status', 64) &&
         isValidOptionalString(data, 'subscriptionStatus', 64) &&
         isValidOptionalString(data, 'archivedByEmail', 254) &&
         isValidOptionalString(data, 'fcmToken', 512) &&
         isValidOptionalString(data, 'provisionStatus', 64) &&
+        (!( 'themePreference' in data) || data.themePreference == null || data.themePreference in ['light', 'dark', 'system']) &&
         isValidOptionalBool(data, 'active') &&
         isValidOptionalBool(data, 'deleted') &&
         isValidOptionalBool(data, 'authProvisioned') &&
         isValidOptionalList(data, 'subjects', 100) &&
         isValidOptionalTimestampOrNumber(data, 'createdAt') &&
         isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'approvedAt') &&
         isValidOptionalTimestampOrNumber(data, 'deactivatedAt') &&
         isValidOptionalTimestampOrNumber(data, 'reactivatedAt') &&
         isValidOptionalTimestampOrNumber(data, 'archivedAt') &&
@@ -469,6 +475,17 @@ service cloud.firestore {
         isValidOptionalString(data, 'phone', 40) &&
         isValidOptionalString(data, 'uid', 128) &&
         isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalString(data, 'employeeId', 64) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'sectionId', 64) &&
+        isValidOptionalString(data, 'batch', 64) &&
+        isValidOptionalBool(data, 'active') &&
+        isValidOptionalString(data, 'accountStatus', 64) &&
+        isValidOptionalString(data, 'approvalStatus', 64) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
         isValidOptionalList(data, 'slots', 250) &&
         isValidOptionalList(data, 'qualifiedSubjectIds', 100) &&
         isValidOptionalList(data, 'supportedSubjectIds', 100) &&
@@ -584,6 +601,42 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'correctCount') &&
         isValidOptionalNumber(data, 'totalQuestions') &&
         isValidOptionalTimestampOrNumber(data, 'timestamp');
+    }
+
+    function isValidUserRegistrationRequest(data) {
+      return ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('userUid' in data) && isValidString(data.userUid, 1, 128) &&
+        isValidOptionalString(data, 'fullName', 200) &&
+        ('name' in data) && isValidString(data.name, 1, 200) &&
+        ('email' in data) && isValidString(data.email, 3, 254) &&
+        isValidOptionalString(data, 'phone', 40) &&
+        ('requestedRole' in data) && data.requestedRole in ['TEACHER', 'STUDENT'] &&
+        isValidOptionalString(data, 'role', 64) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        isValidOptionalString(data, 'collegeName', 250) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'departmentName', 200) &&
+        isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalString(data, 'employeeId', 64) &&
+        isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalString(data, 'designation', 150) &&
+        isValidOptionalString(data, 'qualification', 200) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalNumber(data, 'semesterNumber') &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'batch', 64) &&
+        isValidOptionalString(data, 'facultyDocId', 128) &&
+        isValidOptionalString(data, 'studentDocId', 128) &&
+        ('status' in data) && data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+        ('approvalStatus' in data) && data.approvalStatus in ['pending', 'approved', 'rejected'] &&
+        isValidOptionalString(data, 'rejectionReason', 2000) &&
+        isValidOptionalString(data, 'reviewedByUid', 128) &&
+        isValidOptionalString(data, 'reviewedByName', 200) &&
+        isValidOptionalString(data, 'approvedByUid', 128) &&
+        isValidOptionalTimestampOrNumber(data, 'approvedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'rejectedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt');
     }
 
     function isValidProfileChangeRequest(data) {
@@ -761,17 +814,30 @@ service cloud.firestore {
       allow read: if isAuthenticated();
       allow create: if isValidUser(request.resource.data) && (
         isOfficialOwner() ||
-        (isAuthenticated() && request.auth.uid == userId && !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER'])) ||
-        (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId) && !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+        (isCollegeAdmin() &&
+          ('collegeId' in request.resource.data) &&
+          isSameCollege(request.resource.data.collegeId) &&
+          !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN'])) ||
+        (isAuthenticated() &&
+          request.auth.uid == userId &&
+          request.resource.data.role in ['TEACHER', 'STUDENT', 'COLLEGE_ADMIN'] &&
+          ('active' in request.resource.data) && request.resource.data.active == false &&
+          ('accountStatus' in request.resource.data) &&
+          (
+            (request.resource.data.role in ['TEACHER', 'STUDENT'] &&
+              request.resource.data.accountStatus == 'PENDING' &&
+              ('approvalStatus' in request.resource.data) &&
+              request.resource.data.approvalStatus == 'pending') ||
+            (request.resource.data.role == 'COLLEGE_ADMIN' &&
+              request.resource.data.accountStatus in ['PENDING', 'PENDING_VERIFICATION'] &&
+              (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus == 'pending'))
+          ))
       );
       allow update: if isValidUser(request.resource.data) && (
         isOfficialOwner() ||
         (isAuthenticated() &&
           request.auth.uid == userId &&
-          (!('role' in resource.data) || request.resource.data.role == resource.data.role) &&
-          (!('collegeId' in resource.data) || (('collegeId' in request.resource.data) && request.resource.data.collegeId == resource.data.collegeId)) &&
-          (!('active' in resource.data) || resource.data.active != false || (('active' in request.resource.data) && request.resource.data.active == false)) &&
-          (!('deleted' in resource.data) || resource.data.deleted != true || (('deleted' in request.resource.data) && request.resource.data.deleted == true))) ||
+          areImmutableFieldsUnchanged(['active', 'deleted', 'accountStatus', 'approvalStatus', 'role', 'collegeId', 'approvedByUid', 'approvedAt', 'rejectionReason'])) ||
         (isCollegeAdmin() &&
           ('collegeId' in resource.data) &&
           isSameCollege(resource.data.collegeId) &&
@@ -927,14 +993,34 @@ service cloud.firestore {
 
     match /faculty/{facultyId} {
       allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
-      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow create: if (
+        isOfficialOwner() ||
+        (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isAuthenticated() &&
+          facultyId == ('FAC_' + request.auth.uid) &&
+          ('uid' in request.resource.data) && request.resource.data.uid == request.auth.uid &&
+          ('collegeId' in request.resource.data) && isValidString(request.resource.data.collegeId, 1, 128) &&
+          ('active' in request.resource.data) && request.resource.data.active == false &&
+          ('accountStatus' in request.resource.data) && request.resource.data.accountStatus == 'PENDING' &&
+          (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus == 'pending'))
+      ) && isValidTenantRecord(request.resource.data);
       allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
       allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
     }
 
     match /students/{studentId} {
       allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
-      allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow create: if (
+        isOfficialOwner() ||
+        (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isAuthenticated() &&
+          studentId == ('STU_' + request.auth.uid) &&
+          ('uid' in request.resource.data) && request.resource.data.uid == request.auth.uid &&
+          ('collegeId' in request.resource.data) && isValidString(request.resource.data.collegeId, 1, 128) &&
+          ('active' in request.resource.data) && request.resource.data.active == false &&
+          ('accountStatus' in request.resource.data) && request.resource.data.accountStatus == 'PENDING' &&
+          (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus == 'pending'))
+      ) && isValidTenantRecord(request.resource.data);
       allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
       allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
     }
@@ -1201,8 +1287,37 @@ service cloud.firestore {
     }
 
     // ===============================================================
-    // Profile Change Requests & Feedback / Support
+    // User Registration Requests, Profile Change Requests & Feedback / Support
     // ===============================================================
+
+    match /user_registration_requests/{reqId} {
+      allow read: if isOfficialOwner() || (
+        isCollegeAdmin() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId)
+      ) || (
+        isAuthenticated() &&
+        ('userUid' in resource.data) &&
+        resource.data.userUid == request.auth.uid
+      );
+      allow create: if isAuthenticated() &&
+        isValidUserRegistrationRequest(request.resource.data) &&
+        request.resource.data.userUid == request.auth.uid &&
+        request.resource.data.status == 'PENDING' &&
+        request.resource.data.approvalStatus == 'pending' &&
+        request.resource.data.requestedRole in ['TEACHER', 'STUDENT'];
+      allow update: if isValidUserRegistrationRequest(request.resource.data) && (
+        isOfficialOwner() ||
+        (isCollegeAdmin() &&
+          ('collegeId' in resource.data) &&
+          isSameCollege(resource.data.collegeId) &&
+          ('collegeId' in request.resource.data) &&
+          isSameCollege(request.resource.data.collegeId) &&
+          request.resource.data.status in ['PENDING', 'APPROVED', 'REJECTED'] &&
+          areImmutableFieldsUnchanged(['id', 'userUid', 'requestedRole', 'collegeId', 'createdAt']))
+      );
+      allow delete: if isOfficialOwner();
+    }
 
     match /profile_change_requests/{reqId} {
       allow read: if isOfficialOwner() || (

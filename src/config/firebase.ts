@@ -93,4 +93,5 @@ export const COLLECTIONS = {
   OWNER_AUDIT_LOGS: "ownerAuditLogs",
   FEEDBACK_REQUESTS: "feedbackRequests",
   FEEDBACK_RESPONSES: "feedbackResponses",
+  USER_REGISTRATION_REQUESTS: "user_registration_requests",
 } as const;

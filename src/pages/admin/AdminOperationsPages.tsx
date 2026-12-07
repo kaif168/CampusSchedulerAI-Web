@@ -39,14 +39,17 @@ import {
   Subject,
   Timetable,
   User,
+  UserRegistrationRequest,
 } from '../../types/models';
 import { DashboardLayout } from '../../components/Layout';
 import { exportAuditReportPdf } from '../../utils/timetablePdfExporter';
 import { formatCollegeName } from '../../utils/collegeIdentity';
 import {
   fetchProfileChangeRequestsForAdmin,
+  fetchRegistrationRequestsForAdmin,
   formatDateTimeIst,
   reviewProfileChangeRequest,
+  reviewRegistrationRequest,
 } from '../../services/platformService';
 
 export function AdminAttendanceAuditPage() {
@@ -850,6 +853,297 @@ export function DataReconciliationPage() {
             </div>
           ))}
         </div>
+      </div>
+    </DashboardLayout>
+  );
+}
+
+export function AdminRegistrationRequestsPage() {
+  const { currentUser } = useAuth();
+  const collegeId = currentUser?.collegeId || '';
+  const [requests, setRequests] = useState<UserRegistrationRequest[]>([]);
+  const [tab, setTab] = useState<'PENDING_TEACHERS' | 'PENDING_STUDENTS' | 'APPROVED' | 'REJECTED'>('PENDING_TEACHERS');
+  const [selected, setSelected] = useState<UserRegistrationRequest | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errMsg, setErrMsg] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+
+  const load = async () => {
+    if (!collegeId) return;
+    setLoading(true);
+    try {
+      const list = await fetchRegistrationRequestsForAdmin(collegeId);
+      setRequests(list);
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Unable to load registration requests.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    load();
+  }, [collegeId]);
+
+  const pendingTeachers = requests.filter(
+    (r) =>
+      (r.status || '').toUpperCase() === 'PENDING' &&
+      (r.requestedRole || r.role || '').toUpperCase() === 'TEACHER'
+  );
+  const pendingStudents = requests.filter(
+    (r) =>
+      (r.status || '').toUpperCase() === 'PENDING' &&
+      (r.requestedRole || r.role || '').toUpperCase() === 'STUDENT'
+  );
+  const approvedUsers = requests.filter((r) => (r.status || '').toUpperCase() === 'APPROVED');
+  const rejectedUsers = requests.filter((r) => (r.status || '').toUpperCase() === 'REJECTED');
+
+  const visibleList =
+    tab === 'PENDING_TEACHERS'
+      ? pendingTeachers
+      : tab === 'PENDING_STUDENTS'
+      ? pendingStudents
+      : tab === 'APPROVED'
+      ? approvedUsers
+      : rejectedUsers;
+
+  const handleDecision = async (req: UserRegistrationRequest, decision: 'APPROVED' | 'REJECTED') => {
+    if (!currentUser) return;
+    setErrMsg('');
+    setStatusMsg('');
+    if (decision === 'REJECTED' && !rejectReason.trim()) {
+      setErrMsg('Please enter a rejection reason before rejecting.');
+      return;
+    }
+    setBusy(true);
+    try {
+      await reviewRegistrationRequest({
+        request: req,
+        decision,
+        rejectionReason: rejectReason,
+        adminUser: currentUser,
+      });
+      setStatusMsg(
+        decision === 'APPROVED'
+          ? `Approved ${req.fullName || req.name} (${req.requestedRole}). User notified and granted dashboard access.`
+          : `Rejected registration for ${req.fullName || req.name}. User notified and kept blocked.`
+      );
+      setSelected(null);
+      setRejectReason('');
+      await load();
+    } catch (err: any) {
+      setErrMsg(err?.message || 'Failed to save registration decision.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <DashboardLayout
+      title="User Registration Requests"
+      subtitle="Approve or reject Teacher and Student onboarding registrations within your college"
+    >
+      <div className="space-y-4">
+        {statusMsg && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-800">
+            {statusMsg}
+          </div>
+        )}
+        {errMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">
+            {errMsg}
+          </div>
+        )}
+
+        <div className="flex flex-wrap gap-2">
+          {(
+            [
+              { key: 'PENDING_TEACHERS', label: `Pending Teachers (${pendingTeachers.length})` },
+              { key: 'PENDING_STUDENTS', label: `Pending Students (${pendingStudents.length})` },
+              { key: 'APPROVED', label: `Approved Users (${approvedUsers.length})` },
+              { key: 'REJECTED', label: `Rejected Users (${rejectedUsers.length})` },
+            ] as const
+          ).map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              onClick={() => {
+                setTab(t.key);
+                setSelected(null);
+                setRejectReason('');
+              }}
+              className={`px-3.5 py-2 rounded-xl text-xs font-bold border transition-colors ${
+                tab === t.key
+                  ? 'bg-campus-700 text-white border-campus-700 shadow-sm'
+                  : 'bg-white text-slate-700 border-slate-200 hover:border-campus-400'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+
+        {loading ? (
+          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+            Loading college registration requests...
+          </div>
+        ) : visibleList.length === 0 ? (
+          <div className="bg-white p-8 rounded-2xl border border-slate-200 text-center text-xs text-slate-500">
+            No registration requests in this tab right now.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="lg:col-span-2 space-y-3">
+              {visibleList.map((r) => {
+                const roleLabel = (r.requestedRole || r.role || '').toUpperCase();
+                const isPending = (r.status || '').toUpperCase() === 'PENDING';
+                return (
+                  <div
+                    key={r.id}
+                    onClick={() => setSelected(r)}
+                    className={`bg-white p-4 rounded-xl border cursor-pointer space-y-1.5 text-xs transition-all ${
+                      selected?.id === r.id
+                        ? 'border-campus-700 ring-2 ring-campus-200'
+                        : 'border-slate-200 hover:border-campus-400'
+                    }`}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <UserCheck size={15} className="text-campus-700" />
+                        <span className="font-extrabold text-sm text-slate-900">{r.fullName || r.name}</span>
+                        <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-bold">
+                          {roleLabel}
+                        </span>
+                      </div>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                          r.status === 'APPROVED'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : r.status === 'REJECTED'
+                            ? 'bg-red-50 text-red-700'
+                            : 'bg-amber-50 text-amber-800'
+                        }`}
+                      >
+                        {r.status}
+                      </span>
+                    </div>
+                    <p className="text-slate-600">
+                      {r.email} • {r.collegeName || r.collegeId} • Dept: {r.departmentName || r.departmentId}
+                    </p>
+                    <p className="text-slate-700">
+                      {roleLabel === 'STUDENT'
+                        ? `USN: ${r.usn || '—'} • ${r.semester || `Sem ${r.semesterNumber || 1}`} • Sec ${r.section || 'A'} (${r.batch || 'ALL'})`
+                        : `Employee ID: ${r.employeeId || '—'} • Subject: ${r.subjectName || '—'} • ${r.designation || 'Faculty'}`}
+                    </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <span className="text-[10px] text-slate-400">
+                        Registered: {formatDateTimeIst(r.createdAt)}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelected(r);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 font-bold text-[11px]"
+                        >
+                          View Details
+                        </button>
+                        {isPending && (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDecision(r, 'APPROVED');
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-emerald-600 text-white font-bold text-[11px]"
+                          >
+                            Approve
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 h-fit space-y-3 text-xs">
+              {!selected ? (
+                <p className="text-slate-500 text-center py-8">
+                  Select any registration card or click View Details to inspect credentials and approve or reject.
+                </p>
+              ) : (
+                <>
+                  <h4 className="text-sm font-extrabold text-slate-900">Registration Details</h4>
+                  <div className="space-y-1.5 text-slate-700 bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                    <p><strong>Full Name:</strong> {selected.fullName || selected.name}</p>
+                    <p><strong>Email:</strong> {selected.email}</p>
+                    <p><strong>Phone:</strong> {selected.phone || 'Not provided'}</p>
+                    <p><strong>Requested Role:</strong> {selected.requestedRole || selected.role}</p>
+                    <p><strong>College:</strong> {selected.collegeName || selected.collegeId}</p>
+                    <p><strong>Department:</strong> {selected.departmentName || selected.departmentId}</p>
+                    {(selected.requestedRole || selected.role) === 'STUDENT' ? (
+                      <>
+                        <p><strong>USN / Student ID:</strong> {selected.usn || '—'}</p>
+                        <p><strong>Semester &amp; Section:</strong> {selected.semester || `Semester ${selected.semesterNumber || 1}`} • Section {selected.section || 'A'}</p>
+                        <p><strong>Lab Batch:</strong> {selected.batch || 'ALL'}</p>
+                      </>
+                    ) : (
+                      <>
+                        <p><strong>Employee ID:</strong> {selected.employeeId || '—'}</p>
+                        <p><strong>Primary Subject:</strong> {selected.subjectName || '—'}</p>
+                        <p><strong>Designation:</strong> {selected.designation || 'Faculty'}</p>
+                        <p><strong>Qualification:</strong> {selected.qualification || '—'}</p>
+                      </>
+                    )}
+                    <p><strong>Registration Date:</strong> {formatDateTimeIst(selected.createdAt)}</p>
+                    <p><strong>Current Status:</strong> {selected.status}</p>
+                    {selected.rejectionReason && (
+                      <p className="text-red-600">
+                        <strong>Rejection Reason:</strong> {selected.rejectionReason}
+                      </p>
+                    )}
+                  </div>
+
+                  {(selected.status || '').toUpperCase() === 'PENDING' && (
+                    <div className="space-y-2.5 pt-1">
+                      <input
+                        type="text"
+                        placeholder="Rejection reason (required if rejecting)"
+                        value={rejectReason}
+                        onChange={(e) => setRejectReason(e.target.value)}
+                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleDecision(selected, 'APPROVED')}
+                          className="flex-1 py-2 rounded-lg bg-emerald-600 text-white font-bold disabled:opacity-60"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => handleDecision(selected, 'REJECTED')}
+                          className="flex-1 py-2 rounded-lg bg-red-600 text-white font-bold disabled:opacity-60"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </DashboardLayout>
   );

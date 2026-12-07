@@ -6,14 +6,18 @@ import {
   CheckCircle2,
   HelpCircle,
   MessageSquare,
+  Monitor,
+  Moon,
   Send,
   Settings,
   Sparkles,
+  Sun,
   UserCheck,
   X,
 } from 'lucide-react';
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
+import { ThemeMode, useTheme } from '../../context/ThemeContext';
 import { answerChatbotQuery } from '../../engine/academicEngines';
 import { fetchCollection, saveDocument } from '../../services/firestoreService';
 import {
@@ -463,6 +467,7 @@ export function DiscussionForumPage() {
 
 export function SettingsAndProfilePage() {
   const { currentUser, sendResetEmail } = useAuth();
+  const { themeMode, resolvedTheme, systemTheme, setThemeMode } = useTheme();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
   const userRole = (currentUser?.role || 'STUDENT').toUpperCase();
   const isStudent = userRole === 'STUDENT';
@@ -602,6 +607,49 @@ export function SettingsAndProfilePage() {
           </button>
           {msg && <p className="text-xs text-emerald-700 font-semibold">{msg}</p>}
           {errMsg && <p className="text-xs text-red-700 font-semibold">{errMsg}</p>}
+
+          <div className="pt-4 border-t border-slate-200 space-y-2.5">
+            <div className="flex items-center justify-between">
+              <h4 className="text-xs font-bold text-slate-900">Appearance &amp; Theme Settings</h4>
+              <span className="text-[11px] font-semibold text-campus-700">
+                Active: {themeMode === 'dark' ? 'Dark' : themeMode === 'light' ? 'White / Light' : `System (${systemTheme})`}
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500">
+              Choose Dark Theme, White / Light Theme, or System Default. Explicit preferences are saved to your account &amp; browser.
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+              {(
+                [
+                  { mode: 'light' as ThemeMode, label: 'White / Light', desc: 'Crisp light workspace', icon: <Sun size={16} /> },
+                  { mode: 'dark' as ThemeMode, label: 'Dark Theme', desc: 'Low-glare dark interface', icon: <Moon size={16} /> },
+                  { mode: 'system' as ThemeMode, label: 'System Default', desc: `Follows OS (${systemTheme})`, icon: <Monitor size={16} /> },
+                ] as const
+              ).map((opt) => {
+                const active = themeMode === opt.mode;
+                return (
+                  <button
+                    key={opt.mode}
+                    type="button"
+                    onClick={() => setThemeMode(opt.mode, currentUser?.uid)}
+                    className={`p-3 rounded-xl border text-left transition-all ${
+                      active
+                        ? 'border-campus-700 bg-campus-50 ring-2 ring-campus-200'
+                        : 'border-slate-200 hover:border-campus-400'
+                    }`}
+                  >
+                    <div className={`flex items-center gap-2 text-xs font-bold ${active ? 'text-campus-700' : 'text-slate-800'}`}>
+                      {opt.icon}
+                      <span>{opt.label}</span>
+                    </div>
+                    <p className="text-[10px] text-slate-500 mt-1">
+                      {opt.desc} {opt.mode === 'system' ? `• Currently ${resolvedTheme}` : ''}
+                    </p>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
         </div>
 
         <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">

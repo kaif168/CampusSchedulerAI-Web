@@ -80,6 +80,7 @@ export function AdminDashboardPage() {
   ];
 
   const operationalModules = [
+    { title: 'User Registration Requests', desc: 'Approve or reject new Teacher & Student accounts', to: '/admin/registrations', icon: <UserCheck size={20} /> },
     { title: 'Class Assignments & Batch Mapping', desc: 'Map Theory & Lab (B1/B2) assignments to faculty', to: '/admin/class-assignments', icon: <ClipboardList size={20} /> },
     { title: 'Published Timetables & Exports', desc: 'View, filter (ALL/B1/B2), download PDF & Excel', to: '/admin/timetables', icon: <Calendar size={20} /> },
     { title: 'Bulk Excel / CSV Import', desc: 'Import Faculty Master, Student Sections A/B, Rooms', to: '/admin/import', icon: <FileSpreadsheet size={20} /> },

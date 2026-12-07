@@ -34,7 +34,12 @@ export interface User {
   collegeCode?: string;
   photoUrl?: string;
   facultyId?: string;
-  accountStatus?: 'ACTIVE' | 'DEACTIVATED' | 'PENDING' | 'ARCHIVED' | string;
+  accountStatus?: 'ACTIVE' | 'APPROVED' | 'DEACTIVATED' | 'PENDING' | 'REJECTED' | 'ARCHIVED' | string;
+  approvalStatus?: 'pending' | 'approved' | 'rejected' | string;
+  approvedByUid?: string;
+  approvedAt?: number;
+  rejectionReason?: string;
+  themePreference?: 'light' | 'dark' | 'system' | string;
   subscriptionStatus?: string;
   deactivatedAt?: number;
   deleted?: boolean;
@@ -809,4 +814,40 @@ export interface FeedbackResponse {
   status: FeedbackStatus;
   message: string;
   createdAt: number;
+}
+
+export interface UserRegistrationRequest {
+  id: string;
+  userUid: string;
+  fullName: string;
+  name: string;
+  email: string;
+  phone?: string;
+  requestedRole: 'TEACHER' | 'STUDENT' | string;
+  role: 'TEACHER' | 'STUDENT' | string;
+  collegeId: string;
+  collegeName?: string;
+  departmentId: string;
+  departmentName?: string;
+  usn?: string;
+  employeeId?: string;
+  subjectName?: string;
+  designation?: string;
+  qualification?: string;
+  semester?: string;
+  semesterNumber?: number;
+  section?: string;
+  batch?: string;
+  facultyDocId?: string;
+  studentDocId?: string;
+  status: 'PENDING' | 'APPROVED' | 'REJECTED' | string;
+  approvalStatus: 'pending' | 'approved' | 'rejected' | string;
+  rejectionReason?: string;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  approvedByUid?: string;
+  approvedAt?: number;
+  rejectedAt?: number;
+  createdAt: number;
+  updatedAt?: number;
 }

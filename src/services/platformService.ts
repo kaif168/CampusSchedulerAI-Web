@@ -29,8 +29,9 @@ import {
   SubscriptionRecord,
   User,
   UserNotificationState,
+  UserRegistrationRequest,
 } from '../types/models';
-import { fetchAllCollection, getRecordDocId, saveDocument } from './firestoreService';
+import { fetchAllCollection, fetchCollection, getRecordDocId, saveDocument } from './firestoreService';
 
 export const OFFICIAL_UPI_ID = '6363351710@ybl';
 export const OFFICIAL_CONTACT_PHONE = '6363351710';
@@ -753,6 +754,9 @@ export async function verifyAndActivateCollegePayment(
       {
         active: true,
         accountStatus: 'ACTIVE',
+        approvalStatus: 'approved',
+        approvedByUid: ownerUser.uid,
+        approvedAt: now,
         subscriptionStatus: 'COLLEGE_ACTIVE',
         collegeId: payment.collegeId,
         collegeName: payment.collegeName,
@@ -837,6 +841,44 @@ export async function rejectCollegePayment(
     },
     { merge: true }
   );
+
+  if (payment.adminEmail) {
+    const adminMatches = await getDocs(
+      query(collection(db, COLLECTIONS.USERS), where('email', '==', payment.adminEmail.toLowerCase()))
+    );
+    for (const aDoc of adminMatches.docs) {
+      batch.set(
+        aDoc.ref,
+        {
+          active: false,
+          accountStatus: 'REJECTED',
+          approvalStatus: 'rejected',
+          rejectionReason: cleanReason,
+          subscriptionStatus: 'REJECTED',
+          updatedAt: now,
+        },
+        { merge: true }
+      );
+    }
+  }
+
+  const notifId = `NOTIF_REJ_COL_${now}`;
+  batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: payment.collegeId,
+    targetCollegeIds: [payment.collegeId],
+    title: `College Registration Rejected: ${payment.collegeName}`,
+    message: `Your college registration & payment verification was rejected. Reason: ${cleanReason}`,
+    type: 'IMPORTANT',
+    category: 'IMPORTANT',
+    recipientRole: 'COLLEGE_ADMIN',
+    targetRoles: ['COLLEGE_ADMIN'],
+    customUserEmails: payment.adminEmail ? [payment.adminEmail.toLowerCase()] : [],
+    senderRole: 'OFFICIAL_OWNER',
+    senderName: ownerUser.name || 'Official Owner',
+    timestamp: String(now),
+    createdAt: now,
+  });
 
   await batch.commit();
 
@@ -1304,4 +1346,119 @@ export async function updateFeedbackStatus(params: {
     timestamp: String(now),
     createdAt: now,
   });
+}
+
+export async function fetchRegistrationRequestsForAdmin(collegeId: string): Promise<UserRegistrationRequest[]> {
+  const list = await fetchCollection<UserRegistrationRequest>(COLLECTIONS.USER_REGISTRATION_REQUESTS, collegeId);
+  return list
+    .filter((r) => !collegeId || r.collegeId === collegeId)
+    .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function reviewRegistrationRequest(params: {
+  request: UserRegistrationRequest;
+  decision: 'APPROVED' | 'REJECTED';
+  rejectionReason?: string;
+  adminUser: User;
+}): Promise<void> {
+  const { request, decision, rejectionReason, adminUser } = params;
+  const adminRole = normalizeRole(adminUser.role);
+  if (!['COLLEGE_ADMIN', 'ADMIN', 'HOD'].includes(adminRole) && adminRole !== 'OFFICIAL_OWNER') {
+    throw new Error('Unauthorized: Only an authorized College Administrator can review registration requests.');
+  }
+  if (adminRole !== 'OFFICIAL_OWNER' && adminUser.collegeId && request.collegeId !== adminUser.collegeId) {
+    throw new Error('Tenant Security Violation: Cannot approve or reject users belonging to another college.');
+  }
+  const cleanReason = (rejectionReason || '').trim();
+  if (decision === 'REJECTED' && !cleanReason) {
+    throw new Error('Please enter a rejection reason.');
+  }
+
+  const now = Date.now();
+  const isApproved = decision === 'APPROVED';
+  const batch = writeBatch(db);
+
+  batch.set(
+    doc(db, COLLECTIONS.USER_REGISTRATION_REQUESTS, request.id),
+    {
+      status: decision,
+      approvalStatus: isApproved ? 'approved' : 'rejected',
+      rejectionReason: isApproved ? '' : cleanReason,
+      reviewedByUid: adminUser.uid,
+      reviewedByName: adminUser.name || 'College Admin',
+      approvedByUid: isApproved ? adminUser.uid : null,
+      approvedAt: isApproved ? now : null,
+      rejectedAt: isApproved ? null : now,
+      updatedAt: now,
+    },
+    { merge: true }
+  );
+
+  if (request.userUid) {
+    batch.set(
+      doc(db, COLLECTIONS.USERS, request.userUid),
+      {
+        active: isApproved,
+        accountStatus: isApproved ? 'APPROVED' : 'REJECTED',
+        approvalStatus: isApproved ? 'approved' : 'rejected',
+        rejectionReason: isApproved ? '' : cleanReason,
+        approvedByUid: isApproved ? adminUser.uid : null,
+        approvedAt: isApproved ? now : null,
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  }
+
+  const reqRole = normalizeRole(request.requestedRole || request.role);
+  if (reqRole === 'TEACHER') {
+    const facId = request.facultyDocId || `FAC_${request.userUid}`;
+    batch.set(
+      doc(db, COLLECTIONS.FACULTY, facId),
+      {
+        active: isApproved,
+        accountStatus: isApproved ? 'APPROVED' : 'REJECTED',
+        approvalStatus: isApproved ? 'approved' : 'rejected',
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  } else {
+    const stuId = request.studentDocId || `STU_${request.userUid}`;
+    batch.set(
+      doc(db, COLLECTIONS.STUDENTS, stuId),
+      {
+        active: isApproved,
+        accountStatus: isApproved ? 'APPROVED' : 'REJECTED',
+        approvalStatus: isApproved ? 'approved' : 'rejected',
+        updatedAt: now,
+      },
+      { merge: true }
+    );
+  }
+
+  const notifId = `NOTIF_REG_DEC_${now}`;
+  batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: request.collegeId,
+    targetCollegeIds: [request.collegeId],
+    title: isApproved
+      ? `Registration Approved — Welcome to ${request.collegeName || 'CampusSchedulerAI'}`
+      : 'Registration Request Rejected',
+    message: isApproved
+      ? `Your ${reqRole} registration has been approved by ${adminUser.name || 'College Admin'}. You can now sign in to access your dashboard.`
+      : `Your ${reqRole} registration was rejected by ${adminUser.name || 'College Admin'}. Reason: ${cleanReason}`,
+    type: 'IMPORTANT',
+    category: 'IMPORTANT',
+    recipientRole: reqRole,
+    targetRoles: [reqRole],
+    customUserEmails: request.email ? [request.email.trim().toLowerCase()] : [],
+    targetUserUid: request.userUid,
+    senderRole: adminRole,
+    senderName: adminUser.name || 'College Admin',
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  await batch.commit();
 }

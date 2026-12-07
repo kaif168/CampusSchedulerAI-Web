@@ -14,8 +14,8 @@ import {
   Upload,
 } from 'lucide-react';
 import { createUserWithEmailAndPassword, sendEmailVerification, signOut } from 'firebase/auth';
-import { collection, doc, getDocs, getFirestore, query, setDoc, where } from 'firebase/firestore';
-import { COLLECTIONS, db, getSecondaryAuth } from '../../config/firebase';
+import { doc, getFirestore, setDoc } from 'firebase/firestore';
+import { COLLECTIONS, getSecondaryAuth } from '../../config/firebase';
 import { fetchAllCollection } from '../../services/firestoreService';
 import {
   fetchPaymentSettings,
@@ -32,7 +32,7 @@ import {
   SubscriptionPlan,
 } from '../../types/models';
 
-export function CollegeRegisterPage() {
+export function CollegeRegisterWorkflow({ embedded = false }: { embedded?: boolean }) {
   const [step, setStep] = useState<'DETAILS' | 'PAYMENT' | 'SUBMITTED'>('DETAILS');
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [settings, setSettings] = useState<PaymentSettings | null>(null);
@@ -49,6 +49,7 @@ export function CollegeRegisterPage() {
     adminEmail: '',
     adminPhone: '',
     adminPassword: '',
+    adminConfirmPassword: '',
     selectedPlanId: '',
   });
 
@@ -100,6 +101,10 @@ export function CollegeRegisterPage() {
     }
     if (form.adminPassword.length < 6) {
       setError('Administrator password must be at least 6 characters.');
+      return;
+    }
+    if (form.adminPassword !== form.adminConfirmPassword) {
+      setError('Administrator password and confirm password do not match.');
       return;
     }
 
@@ -201,7 +206,11 @@ export function CollegeRegisterPage() {
       throw err;
     }
 
-    const isVerified = opts.paymentStatus === 'PAYMENT_VERIFIED';
+    // College stays pending (active = false) until Official Owner verifies & approves
+    const isVerified = false;
+    const pendingSubStatus: CollegePayment['subscriptionStatus'] = 'SUBMITTED_FOR_VERIFICATION';
+    const pendingPayStatus: CollegePayment['paymentStatus'] =
+      opts.method === 'CARD_GATEWAY' ? 'SUBMITTED_FOR_VERIFICATION' : opts.paymentStatus;
 
     try {
       await setDoc(doc(regDb, COLLECTIONS.COLLEGES, collegeId), {
@@ -212,7 +221,7 @@ export function CollegeRegisterPage() {
         contactEmail: form.collegeEmail.trim().toLowerCase(),
         contactPhone: form.collegePhone.trim(),
         active: isVerified,
-        subscriptionStatus: opts.subStatus,
+        subscriptionStatus: pendingSubStatus,
         subscriptionPlanId: selectedPlan?.id || '',
         subscriptionPlanName: selectedPlan?.name || 'Institutional Subscription',
         adminUid,
@@ -232,8 +241,9 @@ export function CollegeRegisterPage() {
         departmentName: 'Administration',
         phone: form.adminPhone.trim(),
         active: isVerified,
-        accountStatus: isVerified ? 'ACTIVE' : 'PENDING',
-        subscriptionStatus: opts.subStatus,
+        accountStatus: 'PENDING',
+        approvalStatus: 'pending',
+        subscriptionStatus: pendingSubStatus,
         createdAt: now,
       });
 
@@ -256,8 +266,8 @@ export function CollegeRegisterPage() {
         paymentMethod: opts.method,
         upiApp: upiApp || undefined,
         transactionRef: opts.refCode,
-        paymentStatus: opts.paymentStatus,
-        subscriptionStatus: opts.subStatus,
+        paymentStatus: pendingPayStatus,
+        subscriptionStatus: pendingSubStatus,
         createdAt: now,
       };
 
@@ -278,9 +288,9 @@ export function CollegeRegisterPage() {
         screenshotDataUrl: screenshotDataUrl || undefined,
         gatewayPaymentId: opts.gatewayPaymentId,
         gatewayOrderId: opts.gatewayOrderId,
-        gatewaySignatureVerified: isVerified,
-        paymentStatus: opts.paymentStatus,
-        subscriptionStatus: opts.subStatus,
+        gatewaySignatureVerified: opts.paymentStatus === 'PAYMENT_VERIFIED',
+        paymentStatus: pendingPayStatus,
+        subscriptionStatus: pendingSubStatus,
         createdAt: now,
       };
 
@@ -411,20 +421,8 @@ export function CollegeRegisterPage() {
     }
   };
 
-  return (
-    <div className="min-h-screen bg-campus-50 py-8 px-4 sm:px-6">
-      <div className="max-w-4xl mx-auto space-y-6">
-        <div className="flex items-center justify-between">
-          <Link to="/login" className="inline-flex items-center gap-1.5 text-xs font-bold text-campus-700 hover:underline">
-            <ArrowLeft size={15} /> Back to Portal Sign In
-          </Link>
-          <div className="flex items-center gap-2">
-            <img src="/assets/campusscheduler_logo.png" alt="CampusSchedulerAI" className="w-8 h-8 object-contain" />
-            <span className="text-sm font-extrabold text-slate-900">CampusSchedulerAI</span>
-          </div>
-        </div>
-
-        <div className="bg-white rounded-2xl shadow-lg border border-slate-200 p-6 sm:p-8 space-y-6">
+  const cardBody = (
+    <div className="bg-white rounded-2xl shadow-lg border border-slate-200 p-6 sm:p-8 space-y-6">
           <div>
             <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-campus-50 text-campus-800 border border-campus-200">
               <Building2 size={12} /> Institutional Onboarding &amp; Subscription
@@ -469,6 +467,7 @@ export function CollegeRegisterPage() {
                 <input type="email" placeholder="Admin Login Email *" value={form.adminEmail} onChange={(e) => setForm({ ...form, adminEmail: e.target.value })} className="px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl" required />
                 <input type="tel" placeholder="Admin Contact Number *" value={form.adminPhone} onChange={(e) => setForm({ ...form, adminPhone: e.target.value })} className="px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl" required />
                 <input type="password" placeholder="Create Admin Password (min 6 chars) *" value={form.adminPassword} onChange={(e) => setForm({ ...form, adminPassword: e.target.value })} className="px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl" required />
+                <input type="password" placeholder="Confirm Admin Password *" value={form.adminConfirmPassword} onChange={(e) => setForm({ ...form, adminConfirmPassword: e.target.value })} className="px-3.5 py-2.5 text-xs border border-slate-300 rounded-xl sm:col-span-2" required />
               </div>
 
               <div className="p-4 rounded-xl bg-campus-50 border border-campus-200 space-y-2">
@@ -761,7 +760,30 @@ export function CollegeRegisterPage() {
             </div>
           )}
         </div>
+  );
+
+  if (embedded) {
+    return cardBody;
+  }
+
+  return (
+    <div className="min-h-screen bg-campus-50 py-8 px-4 sm:px-6">
+      <div className="max-w-4xl mx-auto space-y-6">
+        <div className="flex items-center justify-between">
+          <Link to="/login" className="inline-flex items-center gap-1.5 text-xs font-bold text-campus-700 hover:underline">
+            <ArrowLeft size={15} /> Back to Portal Sign In
+          </Link>
+          <div className="flex items-center gap-2">
+            <img src="/assets/campusscheduler_logo.png" alt="CampusSchedulerAI" className="w-8 h-8 object-contain" />
+            <span className="text-sm font-extrabold text-slate-900">CampusSchedulerAI</span>
+          </div>
+        </div>
+        {cardBody}
       </div>
     </div>
   );
+}
+
+export function CollegeRegisterPage() {
+  return <CollegeRegisterWorkflow embedded={false} />;
 }

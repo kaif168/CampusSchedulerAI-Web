@@ -231,8 +231,8 @@ export function LoginPage() {
                 <Link to="/forgot-password" className="text-campus-700 font-semibold hover:underline">
                   Forgot Password?
                 </Link>
-                <Link to="/register" className="text-slate-600 font-medium hover:text-campus-700">
-                  Create Account
+                <Link to="/register" className="text-campus-700 font-semibold hover:underline">
+                  Create New Account
                 </Link>
               </div>
 
@@ -241,24 +241,18 @@ export function LoginPage() {
                 disabled={loading}
                 className="w-full py-2.5 rounded-xl bg-campus-700 hover:bg-campus-800 text-white font-bold text-sm shadow-md shadow-campus-700/20 disabled:opacity-60 transition-all"
               >
-                {loading ? 'Authenticating with Firebase...' : 'Sign In to Dashboard'}
+                {loading ? 'Authenticating with Firebase...' : 'Login'}
               </button>
             </form>
           )}
 
           <div className="pt-4 border-t border-slate-200 space-y-2.5 text-xs">
-            <div className="flex items-center justify-between gap-2">
-              <Link
-                to="/college-register"
-                className="text-campus-700 font-bold hover:underline"
-              >
-                Register College / Get Access
-              </Link>
+            <div className="flex items-center justify-center">
               <Link
                 to="/about"
                 className="text-slate-600 font-semibold hover:text-campus-700 hover:underline"
               >
-                About CampusSchedulerAI
+                About CampusSchedulerAI &amp; Contact
               </Link>
             </div>
             <p className="text-center text-[11px] text-slate-400">
