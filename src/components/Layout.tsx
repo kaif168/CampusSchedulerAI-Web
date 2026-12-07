@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity,
@@ -463,10 +463,23 @@ function DashboardShell({
  * across route transitions (preventing scroll reset & active highlight jumping).
  */
 export function PersistentDashboardLayout() {
+  const { currentUser, loading } = useAuth();
   const [meta, setMeta] = useState<HeaderMeta>({ title: 'CampusSchedulerAI' });
 
+  const setHeader = useCallback((next: HeaderMeta) => {
+    setMeta((prev) =>
+      prev.title === next.title && prev.subtitle === next.subtitle ? prev : next
+    );
+  }, []);
+
+  const ctxValue = useMemo(() => ({ setHeader }), [setHeader]);
+
+  if (loading || !currentUser) {
+    return <Outlet />;
+  }
+
   return (
-    <DashboardHeaderContext.Provider value={{ setHeader: setMeta }}>
+    <DashboardHeaderContext.Provider value={ctxValue}>
       <DashboardShell title={meta.title} subtitle={meta.subtitle}>
         <Outlet />
       </DashboardShell>
@@ -485,7 +498,7 @@ export function DashboardLayout({
 }) {
   const ctx = useContext(DashboardHeaderContext);
 
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (ctx) {
       ctx.setHeader({ title, subtitle });
     }

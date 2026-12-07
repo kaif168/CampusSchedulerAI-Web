@@ -144,9 +144,43 @@ function RootRedirect() {
   return <Navigate to={getDefaultRouteForRole(currentUser.role)} replace />;
 }
 
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  { error: Error | null }
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-campus-50 p-6">
+          <div className="max-w-md w-full bg-white rounded-2xl border border-red-200 p-6 shadow-lg space-y-3 text-xs">
+            <h2 className="text-base font-extrabold text-red-700">Page Render Error</h2>
+            <p className="text-slate-700">{this.state.error.message}</p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 rounded-xl bg-campus-700 text-white font-bold"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <ThemeProvider>
+    <AppErrorBoundary>
+      <ThemeProvider>
       <AuthProvider>
         <BrowserRouter>
           <Routes>
@@ -239,5 +273,6 @@ export default function App() {
         </BrowserRouter>
       </AuthProvider>
     </ThemeProvider>
+    </AppErrorBoundary>
   );
 }
