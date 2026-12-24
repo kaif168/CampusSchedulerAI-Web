@@ -177,13 +177,11 @@ export class GeneticAlgorithm {
     let count = 1;
     for (const ca of assignmentList) {
       if (!ca) continue;
-      const isLab = ca.classType?.toLowerCase() === 'lab';
+      const matchedSub = subjectList.find((s) => s.id === ca.subjectId || s.name === ca.subjectName);
+      const isLab = ca.classType?.toLowerCase() === 'lab' || Boolean(matchedSub?.isLab);
       let requiredSessions = ca.weeklyHours || 0;
-      if (requiredSessions <= 0) {
-        const sub = subjectList.find((s) => s.id === ca.subjectId);
-        if (sub) {
-          requiredSessions = sub.weeklyHoursRequired > 0 ? sub.weeklyHoursRequired : sub.credits;
-        }
+      if (requiredSessions <= 0 && matchedSub) {
+        requiredSessions = matchedSub.weeklyHoursRequired > 0 ? matchedSub.weeklyHoursRequired : matchedSub.credits;
       }
       if (requiredSessions <= 0) {
         requiredSessions = isLab ? 2 : 4;
@@ -280,76 +278,186 @@ export class GeneticAlgorithm {
       }
 
       // 1. Allocate Laboratory Sessions in atomic 2-hour continuous blocks
-      // Support B1 & B2 parallel batch scheduling on the same 2-period slot when batched
+      // Support B1 & B2 parallel batch scheduling on the same 2-period slot when teachers & lab rooms are distinct
       let labDayCursor = i % Math.max(1, dayKeys.length);
-      const batchSlotCache = new Map<string, { slot1: TimeSlot; slot2: TimeSlot; day: string }>();
+      const b1Blocks: {
+        slot1: TimeSlot;
+        slot2: TimeSlot;
+        day: string;
+        teacherId: string;
+        roomId: string;
+        pairedWithB2: boolean;
+      }[] = [];
+      const usedTeacherSlots = new Set<string>();
+      const usedRoomSlots = new Set<string>();
+      const batchUsedPeriods = new Map<string, Set<number>>();
+      const unschedulableConflicts: string[] = [];
+
+      const markBatchPeriod = (day: string, batchTag: string, p: number) => {
+        const markKey = (key: string) => {
+          const s = batchUsedPeriods.get(key) || new Set<number>();
+          s.add(p);
+          batchUsedPeriods.set(key, s);
+        };
+        if (batchTag === 'ALL') {
+          markKey(`${day}@ALL`);
+          markKey(`${day}@B1`);
+          markKey(`${day}@B2`);
+        } else {
+          markKey(`${day}@${batchTag}`);
+          markKey(`${day}@ALL`);
+        }
+        const legacySet = dayUsedPeriods.get(day) || new Set<number>();
+        legacySet.add(p);
+        dayUsedPeriods.set(day, legacySet);
+      };
+
+      const isBatchPeriodUsed = (day: string, batchTag: string, p: number): boolean => {
+        if (batchTag === 'ALL') {
+          return (
+            Boolean(batchUsedPeriods.get(`${day}@ALL`)?.has(p)) ||
+            Boolean(batchUsedPeriods.get(`${day}@B1`)?.has(p)) ||
+            Boolean(batchUsedPeriods.get(`${day}@B2`)?.has(p))
+          );
+        }
+        return (
+          Boolean(batchUsedPeriods.get(`${day}@${batchTag}`)?.has(p)) ||
+          Boolean(batchUsedPeriods.get(`${day}@ALL`)?.has(p))
+        );
+      };
+
+      for (const lg of lockedGenes) {
+        if (lg.timeSlot?.dayOfWeek) {
+          const bTag = (lg.classSession.batch || 'ALL').toUpperCase();
+          markBatchPeriod(lg.timeSlot.dayOfWeek, bTag, lg.timeSlot.periodNumber);
+          const tId = lg.classSession.facultyId || lg.classSession.teacherUid || '';
+          if (tId) usedTeacherSlots.add(`${tId}@${lg.timeSlot.dayOfWeek}@P${lg.timeSlot.periodNumber}`);
+          if (lg.classroom?.id) usedRoomSlots.add(`${lg.classroom.id}@${lg.timeSlot.dayOfWeek}@P${lg.timeSlot.periodNumber}`);
+        }
+      }
 
       for (let labIdx = 0; labIdx < labSessions.length; labIdx += 2) {
         const cs1 = labSessions[labIdx];
         const cs2 = labIdx + 1 < labSessions.length ? labSessions[labIdx + 1] : null;
         const batchTag = (cs1.batch || 'ALL').toUpperCase();
+        const tKey = cs1.facultyId || cs1.teacherUid || cs1.teacherName || `FAC_${labIdx}`;
 
         let slot1: TimeSlot | undefined;
         let slot2: TimeSlot | undefined;
+        let labRoom: Classroom | undefined;
 
-        // If B2 and B1 was already placed, try sharing the same time window on the same day for parallel lab rotation
-        if (batchTag === 'B2' && batchSlotCache.has('B1_LAST')) {
-          const b1Block = batchSlotCache.get('B1_LAST')!;
-          // Use a distinct day or shared slot depending on if teachers differ
-          slot1 = b1Block.slot1;
-          slot2 = b1Block.slot2;
-        }
-
-        if (!slot1 || !slot2) {
-          let targetDay = dayKeys[labDayCursor % dayKeys.length];
-          let dSlots = dayToSlots.get(targetDay) || [];
-          let usedP = dayUsedPeriods.get(targetDay) || new Set<number>();
-          dayUsedPeriods.set(targetDay, usedP);
-
-          let selectedPair: [number, number] | null = null;
-          for (const pair of VALID_LAB_PAIRS) {
-            if (pair[1] <= dSlots.length && !usedP.has(pair[0]) && !usedP.has(pair[1])) {
-              selectedPair = pair;
+        // If B2 and a compatible B1 block exists with a different teacher and an unused lab room, schedule in parallel
+        if (batchTag === 'B2') {
+          for (const b1 of b1Blocks) {
+            if (b1.pairedWithB2) continue;
+            if (b1.teacherId === tKey) continue;
+            const p1 = b1.slot1.periodNumber;
+            const p2 = b1.slot2.periodNumber;
+            if (
+              isBatchPeriodUsed(b1.day, 'B2', p1) ||
+              isBatchPeriodUsed(b1.day, 'B2', p2) ||
+              usedTeacherSlots.has(`${tKey}@${b1.day}@P${p1}`) ||
+              usedTeacherSlots.has(`${tKey}@${b1.day}@P${p2}`)
+            ) {
+              continue;
+            }
+            const freeRoom = effectiveLabRooms.find(
+              (r) =>
+                !usedRoomSlots.has(`${r.id}@${b1.day}@P${p1}`) &&
+                !usedRoomSlots.has(`${r.id}@${b1.day}@P${p2}`)
+            );
+            if (freeRoom) {
+              slot1 = b1.slot1;
+              slot2 = b1.slot2;
+              labRoom = freeRoom;
+              b1.pairedWithB2 = true;
+              markBatchPeriod(b1.day, 'B2', p1);
+              markBatchPeriod(b1.day, 'B2', p2);
+              usedTeacherSlots.add(`${tKey}@${b1.day}@P${p1}`);
+              usedTeacherSlots.add(`${tKey}@${b1.day}@P${p2}`);
+              usedRoomSlots.add(`${freeRoom.id}@${b1.day}@P${p1}`);
+              usedRoomSlots.add(`${freeRoom.id}@${b1.day}@P${p2}`);
               break;
             }
           }
+        }
 
-          if (!selectedPair) {
-            for (let dOffset = 1; dOffset < dayKeys.length; dOffset++) {
-              const altDay = dayKeys[(labDayCursor + dOffset) % dayKeys.length];
-              const altSlots = dayToSlots.get(altDay) || [];
-              const altUsed = dayUsedPeriods.get(altDay) || new Set<number>();
-              dayUsedPeriods.set(altDay, altUsed);
-              for (const pair of VALID_LAB_PAIRS) {
-                if (pair[1] <= altSlots.length && !altUsed.has(pair[0]) && !altUsed.has(pair[1])) {
-                  targetDay = altDay;
-                  dSlots = altSlots;
-                  usedP = altUsed;
+        if (!slot1 || !slot2 || !labRoom) {
+          let foundDay: string | null = null;
+          let selectedPair: [number, number] | null = null;
+          let chosenRoom: Classroom | undefined;
+
+          for (let dOffset = 0; dOffset < dayKeys.length; dOffset++) {
+            const candidateDay = dayKeys[(labDayCursor + dOffset) % dayKeys.length];
+            const dSlots = dayToSlots.get(candidateDay) || [];
+            const isSat = candidateDay.toLowerCase() === 'saturday';
+
+            for (const pair of VALID_LAB_PAIRS) {
+              if (isSat && pair[1] > 5) continue;
+              const s1 = dSlots.find((ts) => ts.periodNumber === pair[0] && !ts.breakSlot);
+              const s2 = dSlots.find((ts) => ts.periodNumber === pair[1] && !ts.breakSlot);
+              if (!s1 || !s2) continue;
+
+              if (
+                isBatchPeriodUsed(candidateDay, batchTag, pair[0]) ||
+                isBatchPeriodUsed(candidateDay, batchTag, pair[1])
+              ) {
+                continue;
+              }
+              if (
+                usedTeacherSlots.has(`${tKey}@${candidateDay}@P${pair[0]}`) ||
+                usedTeacherSlots.has(`${tKey}@${candidateDay}@P${pair[1]}`)
+              ) {
+                continue;
+              }
+
+              const startRoomOffset = labIdx % effectiveLabRooms.length;
+              for (let rOff = 0; rOff < effectiveLabRooms.length; rOff++) {
+                const candRoom = effectiveLabRooms[(startRoomOffset + rOff) % effectiveLabRooms.length];
+                if (
+                  !usedRoomSlots.has(`${candRoom.id}@${candidateDay}@P${pair[0]}`) &&
+                  !usedRoomSlots.has(`${candRoom.id}@${candidateDay}@P${pair[1]}`)
+                ) {
+                  foundDay = candidateDay;
                   selectedPair = pair;
+                  slot1 = s1;
+                  slot2 = s2;
+                  chosenRoom = candRoom;
                   break;
                 }
               }
               if (selectedPair) break;
             }
+            if (selectedPair) break;
           }
 
-          const p1 = selectedPair ? selectedPair[0] : 2;
-          const p2 = selectedPair ? selectedPair[1] : 3;
-          slot1 = dSlots.find((ts) => ts.periodNumber === p1) || slots[0];
-          slot2 = dSlots.find((ts) => ts.periodNumber === p2) || slots[1] || slots[0];
+          if (!selectedPair || !slot1 || !slot2 || !chosenRoom || !foundDay) {
+            unschedulableConflicts.push(
+              `No conflict-free continuous 2-hour block (P2-P3, P4-P5, P6-P7, or P7-P8) is available for lab '${cs1.subjectName}' (${batchTag}) across [${dayKeys.join(', ')}] with teacher/lab-room constraints.`
+            );
+            labDayCursor++;
+            continue;
+          }
 
-          usedP.add(p1);
-          usedP.add(p2);
+          labRoom = chosenRoom;
+          markBatchPeriod(foundDay, batchTag, selectedPair[0]);
+          markBatchPeriod(foundDay, batchTag, selectedPair[1]);
+          usedTeacherSlots.add(`${tKey}@${foundDay}@P${selectedPair[0]}`);
+          usedTeacherSlots.add(`${tKey}@${foundDay}@P${selectedPair[1]}`);
+          usedRoomSlots.add(`${labRoom.id}@${foundDay}@P${selectedPair[0]}`);
+          usedRoomSlots.add(`${labRoom.id}@${foundDay}@P${selectedPair[1]}`);
 
           if (batchTag === 'B1') {
-            batchSlotCache.set('B1_LAST', { slot1, slot2, day: targetDay });
+            b1Blocks.push({
+              slot1,
+              slot2,
+              day: foundDay,
+              teacherId: tKey,
+              roomId: labRoom.id,
+              pairedWithB2: false,
+            });
           }
         }
-
-        const labRoom =
-          effectiveLabRooms[
-            (labIdx + Math.floor(Math.random() * effectiveLabRooms.length)) % effectiveLabRooms.length
-          ];
 
         genes.push({
           geneId: `GENE_${genes.length + 1}_${cs1.sessionId}`,
@@ -469,6 +577,7 @@ export class GeneticAlgorithm {
       const chrom = createChromosome(genes);
       chrom.retainedCount = retainedCount;
       chrom.newAllocationsCount = newSessionsCount;
+      chrom.unschedulableConflicts = unschedulableConflicts;
       evaluateFitness(chrom);
       population.push(chrom);
     }
@@ -533,7 +642,9 @@ export class GeneticAlgorithm {
       const g = i < point ? p1.genes[i] : p2.genes[i] || p1.genes[i];
       childGenes.push({ ...g });
     }
-    return createChromosome(childGenes);
+    const child = createChromosome(childGenes);
+    child.unschedulableConflicts = p1.unschedulableConflicts || p2.unschedulableConflicts || [];
+    return child;
   }
 
   private mutate(c: Chromosome, slots: TimeSlot[], rooms: Classroom[]): void {
@@ -543,14 +654,59 @@ export class GeneticAlgorithm {
     if (gene.retained) return;
 
     const isLab = !!(gene.classSession.isLab || gene.classSession.lab);
-    // Keep labs on non-break-starting periods
-    const candidateSlots = isLab
-      ? slots.filter((s) => s.periodNumber !== 1 && s.periodNumber !== 5 && s.periodNumber !== 8)
-      : slots;
-    const pickedSlots = candidateSlots.length > 0 ? candidateSlots : slots;
-    gene.timeSlot = pickedSlots[Math.floor(Math.random() * pickedSlots.length)];
+    if (isLab) {
+      // Mutate the entire continuous 2-hour lab pair atomically onto another valid consecutive pair
+      const partner = c.genes.find(
+        (g) =>
+          g.geneId !== gene.geneId &&
+          !g.retained &&
+          (g.classSession.isLab || g.classSession.lab) &&
+          g.timeSlot?.dayOfWeek === gene.timeSlot?.dayOfWeek &&
+          (g.classSession.classAssignmentId || g.classSession.subjectName) ===
+            (gene.classSession.classAssignmentId || gene.classSession.subjectName) &&
+          (g.classSession.batch || 'ALL').toUpperCase() === (gene.classSession.batch || 'ALL').toUpperCase()
+      );
+      const validPairs: [TimeSlot, TimeSlot][] = [];
+      const dayGroups = new Map<string, Map<number, TimeSlot>>();
+      for (const s of slots) {
+        if (!s || s.breakSlot) continue;
+        const m = dayGroups.get(s.dayOfWeek) || new Map<number, TimeSlot>();
+        m.set(s.periodNumber, s);
+        dayGroups.set(s.dayOfWeek, m);
+      }
+      for (const [day, m] of dayGroups.entries()) {
+        const isSat = day.toLowerCase() === 'saturday';
+        for (const [p1, p2] of VALID_LAB_PAIRS) {
+          if (isSat && p2 > 5) continue;
+          const s1 = m.get(p1);
+          const s2 = m.get(p2);
+          if (s1 && s2) validPairs.push([s1, s2]);
+        }
+      }
+      const labRooms = rooms.filter((r) => r.hasLabEquipment || r.lab);
+      const roomPool = labRooms.length > 0 ? labRooms : rooms;
+      const pickedRoom = roomPool[Math.floor(Math.random() * roomPool.length)];
+      if (validPairs.length > 0) {
+        const [ns1, ns2] = validPairs[Math.floor(Math.random() * validPairs.length)];
+        if (partner) {
+          const isFirst = (gene.timeSlot?.periodNumber || 0) <= (partner.timeSlot?.periodNumber || 0);
+          gene.timeSlot = isFirst ? ns1 : ns2;
+          partner.timeSlot = isFirst ? ns2 : ns1;
+          gene.classroom = pickedRoom;
+          partner.classroom = pickedRoom;
+        } else {
+          gene.timeSlot = ns1;
+          gene.classroom = pickedRoom;
+        }
+      }
+      return;
+    }
 
-    const candidateRooms = rooms.filter((r) => (isLab ? r.hasLabEquipment || r.lab : !(r.hasLabEquipment || r.lab)));
+    const pickedSlots = slots.filter((s) => !s.breakSlot);
+    const poolSlots = pickedSlots.length > 0 ? pickedSlots : slots;
+    gene.timeSlot = poolSlots[Math.floor(Math.random() * poolSlots.length)];
+
+    const candidateRooms = rooms.filter((r) => !(r.hasLabEquipment || r.lab));
     const pool = candidateRooms.length > 0 ? candidateRooms : rooms;
     gene.classroom = pool[Math.floor(Math.random() * pool.length)];
   }

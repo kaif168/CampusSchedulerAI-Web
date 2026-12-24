@@ -642,21 +642,73 @@ export function ExamAndIASchedulingPage() {
 export function AdminReportsPage() {
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
-  const [m, setM] = useState({ fac: 0, stu: 0, cr: 0, lab: 0, assign: 0, tt: 0, att: 0 });
+  const [raw, setRaw] = useState<{
+    fac: Faculty[];
+    stu: Student[];
+    cr: Classroom[];
+    lab: Classroom[];
+    assign: any[];
+    tt: Timetable[];
+    att: AttendanceRecord[];
+    depts: any[];
+    sessions: ClassSession[];
+  }>({ fac: [], stu: [], cr: [], lab: [], assign: [], tt: [], att: [], depts: [], sessions: [] });
+  const [deptFilter, setDeptFilter] = useState('ALL');
+  const [startDate, setStartDate] = useState('');
+  const [endDate, setEndDate] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState('');
+  const [lastUpdated, setLastUpdated] = useState<string>('');
+
+  const loadReports = async () => {
+    setLoading(true);
+    setErrorMsg('');
+    try {
+      const [fac, stu, cr, lab, assign, tt, att, depts, sessions] = await Promise.all([
+        fetchCollection<Faculty>(COLLECTIONS.FACULTY, collegeId),
+        fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId),
+        fetchCollection<Classroom>(COLLECTIONS.CLASSROOMS, collegeId),
+        fetchCollection<Classroom>(COLLECTIONS.LABORATORIES, collegeId),
+        fetchCollection<any>(COLLECTIONS.CLASS_ASSIGNMENTS, collegeId),
+        fetchCollection<Timetable>(COLLECTIONS.TIMETABLES, collegeId),
+        fetchCollection<AttendanceRecord>(COLLECTIONS.ATTENDANCE, collegeId),
+        fetchCollection<any>(COLLECTIONS.DEPARTMENTS, collegeId),
+        fetchCollection<ClassSession>(COLLECTIONS.CLASS_SESSIONS, collegeId),
+      ]);
+      setRaw({ fac, stu, cr, lab, assign, tt, att, depts, sessions });
+      setLastUpdated(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }));
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Unable to load institutional report data.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    Promise.all([
-      fetchCollection(COLLECTIONS.FACULTY, collegeId),
-      fetchCollection(COLLECTIONS.STUDENTS, collegeId),
-      fetchCollection(COLLECTIONS.CLASSROOMS, collegeId),
-      fetchCollection(COLLECTIONS.LABORATORIES, collegeId),
-      fetchCollection(COLLECTIONS.CLASS_ASSIGNMENTS, collegeId),
-      fetchCollection(COLLECTIONS.TIMETABLES, collegeId),
-      fetchCollection(COLLECTIONS.ATTENDANCE, collegeId),
-    ]).then(([fac, stu, cr, lab, assign, tt, att]) =>
-      setM({ fac: fac.length, stu: stu.length, cr: cr.length, lab: lab.length, assign: assign.length, tt: tt.length, att: att.length })
-    );
+    loadReports();
   }, [collegeId]);
+
+  const byDept = <T extends { departmentId?: string }>(list: T[]) =>
+    deptFilter === 'ALL' ? list : list.filter((x) => !x.departmentId || x.departmentId === deptFilter);
+
+  const attFiltered = raw.att.filter((a) => {
+    if (deptFilter !== 'ALL' && a.departmentId && a.departmentId !== deptFilter) return false;
+    const d = (a.date || '').slice(0, 10);
+    if (startDate && d && d < startDate) return false;
+    if (endDate && d && d > endDate) return false;
+    return true;
+  });
+
+  const m = {
+    fac: byDept(raw.fac).length,
+    stu: byDept(raw.stu).length,
+    cr: raw.cr.length,
+    lab: raw.lab.length,
+    assign: byDept(raw.assign).length,
+    tt: byDept(raw.tt).length,
+    att: attFiltered.length,
+    sessions: byDept(raw.sessions).length,
+  };
 
   const cName = formatCollegeName(currentUser?.collegeName);
   const lines = [
@@ -664,33 +716,92 @@ export function AdminReportsPage() {
     `========================================`,
     `Institution: ${cName}`,
     `Tenant College ID: ${collegeId}`,
-    `Academic Cycle: 2026-2027`,
+    `Department Filter: ${deptFilter === 'ALL' ? 'All Departments' : deptFilter}`,
+    `Date Window: ${startDate || 'Start'} to ${endDate || 'Present'}`,
+    `Refreshed At (IST): ${lastUpdated || 'Live'}`,
     ``,
     `1. FACULTY METRICS: ${m.fac} Registered Faculty Members`,
     `2. STUDENT ENROLLMENT: ${m.stu} Enrolled Students | ${m.att} Attendance Entries`,
     `3. PHYSICAL INFRASTRUCTURE: ${m.cr} Classrooms + ${m.lab} Laboratories = ${m.cr + m.lab} Venues`,
-    `4. SCHEDULING & CURRICULUM: ${m.assign} Course Mappings | ${m.tt} Published Timetables`,
+    `4. SCHEDULING & CURRICULUM: ${m.assign} Course Mappings | ${m.tt} Published Timetables | ${m.sessions} Timetable Sessions`,
   ];
 
   return (
-    <DashboardLayout title="Institutional Reports & Analytics" subtitle="Live Firestore institutional audit summary & PDF export">
+    <DashboardLayout title="Institutional Reports & Analytics" subtitle="On-demand Firestore institutional audit summary with department/date filters & PDF export">
       <div className="bg-white p-6 rounded-2xl border border-slate-200 space-y-5">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-bold text-slate-900">Institutional Audit Summary</h3>
-          <button
-            onClick={() => exportAuditReportPdf(lines, cName)}
-            className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold flex items-center gap-1.5"
-          >
-            <Download size={14} /> Export Audit Report PDF
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Institutional Audit Summary</h3>
+            <p className="text-[11px] text-slate-500">
+              {loading ? 'Refreshing metrics from Firestore...' : `Last refreshed: ${lastUpdated || 'Just now'} IST (Click Refresh after updates)`}
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={loadReports}
+              disabled={loading}
+              className="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold flex items-center gap-1.5"
+            >
+              <RefreshCw size={14} /> Refresh Metrics
+            </button>
+            <button
+              onClick={() => exportAuditReportPdf(lines, cName)}
+              className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold flex items-center gap-1.5"
+            >
+              <Download size={14} /> Export Audit Report PDF
+            </button>
+          </div>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">{errorMsg}</div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Department Filter</label>
+            <select
+              value={deptFilter}
+              onChange={(e) => setDeptFilter(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+            >
+              <option value="ALL">All Departments</option>
+              {raw.depts.map((d: any) => (
+                <option key={d.id} value={d.id}>
+                  {d.name || d.departmentName || d.id}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Attendance Start Date</label>
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+            />
+          </div>
+          <div>
+            <label className="block text-[10px] font-bold text-slate-500 uppercase mb-1">Attendance End Date</label>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {[
             { label: 'Total Faculty', val: m.fac, max: 50 },
             { label: 'Total Students', val: m.stu, max: 300 },
             { label: 'Learning Venues', val: m.cr + m.lab, max: 40 },
-            { label: 'Published Timetables', val: m.tt, max: 20 },
+            { label: 'Course Mappings', val: m.assign, max: 40 },
+            { label: 'Timetables', val: m.tt, max: 20 },
+            { label: 'Class Sessions', val: m.sessions, max: 120 },
           ].map((b) => (
             <div key={b.label} className="p-4 rounded-xl bg-slate-50 border border-slate-200">
               <div className="text-xs text-slate-500">{b.label}</div>

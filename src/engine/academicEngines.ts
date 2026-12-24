@@ -11,6 +11,7 @@ import {
   User,
 } from '../types/models';
 import {
+  deducePeriodNumber,
   getDayOrder,
   getEffectiveAcademicDay,
   getIstNow,
@@ -593,7 +594,7 @@ export function answerChatbotQuery(
   if (q.includes('workload') || q.includes('hours')) {
     const mySess = sessions.filter((cs) => isTeacherSession(cs, user));
     const maxH = getWorkloadForDesignation(user.designation);
-    const totalHours = mySess.reduce((acc, s) => acc + (s.duration || 1), 0);
+    const totalHours = computeFacultyWorkloadHours(mySess);
     return `📊 Weekly Workload Summary for ${user.name}:\n• Designation: ${user.designation || 'Faculty'}\n• Scheduled Load: ${totalHours} hrs / ${maxH} hrs max\n• Remaining Capacity: ${Math.max(0, maxH - totalHours)} hrs`;
   }
 
@@ -630,4 +631,43 @@ export function answerChatbotQuery(
   }
 
   return `Hello ${user.name || 'User'}! I am your CampusScheduler AI Academic Assistant.\nAsk me:\n• "What is my next class?"\n• "What is my timetable today?"\n• "What is my teaching workload?"\n• "Check my leave & substitute status"\n• "Upcoming exams & attendance summary"`;
+}
+
+/**
+ * Expands a ClassSession into the institutional period number(s) (1..8) it occupies.
+ * Avoids double-counting two paired 1-hour rows that each carry duration=2 for a 2-hour lab.
+ */
+export function expandSessionPeriodNumbers(s: ClassSession): number[] {
+  const startP = deducePeriodNumber(s.startTime);
+  if (startP <= 0) return [];
+  const startMin = parseTimeToMinutes(s.startTime);
+  const endMin = parseTimeToMinutes(s.endTime);
+  const spanMin = endMin > startMin ? endMin - startMin : 0;
+
+  // Only span 2 periods from one row if its actual clock span covers >75 mins (a combined 2h doc)
+  if (spanMin >= 75 && startP < 8 && startP !== 1 && startP !== 5) {
+    return [startP, startP + 1];
+  }
+  return [startP];
+}
+
+/**
+ * Computes weekly teaching hours from ClassSessions without double-counting
+ * split 2-hour lab documents or parallel B1/B2 slots taught simultaneously.
+ */
+export function computeFacultyWorkloadHours(sessions: ClassSession[]): number {
+  const occupiedSlots = new Set<string>();
+  for (const s of sessions || []) {
+    const day = (s.dayOfWeek || 'Monday').trim().toLowerCase();
+    const periods = expandSessionPeriodNumbers(s);
+    if (periods.length === 0) {
+      const fallbackKey = `${day}__${(s.startTime || '').trim()}__${s.subjectName || ''}`;
+      occupiedSlots.add(fallbackKey);
+      continue;
+    }
+    for (const p of periods) {
+      occupiedSlots.add(`${day}__P${p}`);
+    }
+  }
+  return occupiedSlots.size;
 }

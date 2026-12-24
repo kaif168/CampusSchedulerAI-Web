@@ -22,6 +22,7 @@ export interface Chromosome {
   newAllocationsCount: number;
   changedCount: number;
   constraintReports: ConstraintEvaluationReport[];
+  unschedulableConflicts?: string[];
 }
 
 export function createChromosome(genes: Gene[] = []): Chromosome {
@@ -34,6 +35,7 @@ export function createChromosome(genes: Gene[] = []): Chromosome {
     newAllocationsCount: 0,
     changedCount: 0,
     constraintReports: [],
+    unschedulableConflicts: [],
   };
 }
 
@@ -72,10 +74,12 @@ export function evaluateFitness(chromosome: Chromosome): void {
   const sectionSlotMap = new Map<string, string[]>();
 
   const teacherWeeklyWorkload = new Map<string, number>();
+  const teacherWorkedSlots = new Set<string>();
   const teacherDesignations = new Map<string, string>();
   const sectionDailyLoad = new Map<string, number>();
   const teacherDailyConsecutive = new Map<string, number>();
   const sectionDayPeriods = new Map<string, Set<number>>();
+  const labGroupGenes = new Map<string, Gene[]>();
 
   const c1Affected: string[] = [];
   const c2Affected: string[] = [];
@@ -164,8 +168,12 @@ export function evaluateFitness(chromosome: Chromosome): void {
       c5Affected.push(`Lab session '${subjectName}' scheduled in room '${roomName}' lacking lab equipment`);
     }
 
-    // 6. Workload tracking
-    teacherWeeklyWorkload.set(facId, (teacherWeeklyWorkload.get(facId) || 0) + 1);
+    // 6. Workload tracking (deduplicated per faculty/day/period slot)
+    const workloadSlotKey = `${facId}@${day}@P${period}`;
+    if (!teacherWorkedSlots.has(workloadSlotKey)) {
+      teacherWorkedSlots.add(workloadSlotKey);
+      teacherWeeklyWorkload.set(facId, (teacherWeeklyWorkload.get(facId) || 0) + 1);
+    }
     if (gene.classSession.facultyDesignation) {
       teacherDesignations.set(facId, gene.classSession.facultyDesignation);
     }
@@ -196,15 +204,12 @@ export function evaluateFitness(chromosome: Chromosome): void {
       c10Affected.push(`Heavy theory subject '${subjectName}' scheduled in late afternoon period ${period}`);
     }
 
-    // 11. Multi-session lab block continuity
+    // 11. Track lab genes per section/batch/subject/day for 2-hour block continuity audit
     if (isLab) {
-      if (period === 1) {
-        c11Affected.push(`Lab session '${subjectName}' cannot start at Period 1 (interrupted by morning tea break)`);
-      } else if (period === 5) {
-        c11Affected.push(`Lab session '${subjectName}' cannot start at Period 5 (interrupted by lunch break)`);
-      } else if (period === (isShortDay ? 5 : 8)) {
-        c11Affected.push(`Lab session '${subjectName}' at period ${period} lacks second consecutive hour`);
-      }
+      const labKey = `${secKey}@${batchTag}@${gene.classSession.classAssignmentId || subjectName}@${day}`;
+      const gList = labGroupGenes.get(labKey) || [];
+      gList.push(gene);
+      labGroupGenes.set(labKey, gList);
     }
 
     // 12. Teacher qualification check
@@ -243,6 +248,49 @@ export function evaluateFitness(chromosome: Chromosome): void {
     const pSet = sectionDayPeriods.get(secDayKey) || new Set<number>();
     pSet.add(period);
     sectionDayPeriods.set(secDayKey, pSet);
+  }
+
+  // Verify HC-11: Every 2-hour lab occupies a continuous valid non-break pair ([2,3], [4,5], [6,7], [7,8]) in one lab room
+  if (Array.isArray(chromosome.unschedulableConflicts)) {
+    for (const conflictMsg of chromosome.unschedulableConflicts) {
+      c11Affected.push(conflictMsg);
+    }
+  }
+  for (const [, gList] of labGroupGenes.entries()) {
+    const sorted = [...gList].sort((a, b) => a.timeSlot.periodNumber - b.timeSlot.periodNumber);
+    const first = sorted[0];
+    const subName = first.classSession.subjectName;
+    const batchLbl = first.classSession.batch || 'ALL';
+    const dayLbl = first.timeSlot.dayOfWeek;
+    const isSat = dayLbl.toLowerCase() === 'saturday';
+
+    if (sorted.length % 2 !== 0) {
+      c11Affected.push(
+        `Lab '${subName}' (${batchLbl}) on ${dayLbl} has ${sorted.length} slot(s) — requires an atomic continuous 2-hour block`
+      );
+      continue;
+    }
+
+    for (let idx = 0; idx < sorted.length; idx += 2) {
+      const a = sorted[idx];
+      const b = sorted[idx + 1];
+      const p1 = a.timeSlot.periodNumber;
+      const p2 = b.timeSlot.periodNumber;
+      const validPair =
+        (p1 === 2 && p2 === 3) ||
+        (p1 === 4 && p2 === 5) ||
+        (!isSat && ((p1 === 6 && p2 === 7) || (p1 === 7 && p2 === 8)));
+      if (!validPair) {
+        c11Affected.push(
+          `Lab '${subName}' (${batchLbl}) on ${dayLbl} occupies non-continuous or break-crossing periods P${p1} & P${p2}`
+        );
+      }
+      if (a.classroom?.id && b.classroom?.id && a.classroom.id !== b.classroom.id) {
+        c11Affected.push(
+          `Lab '${subName}' (${batchLbl}) on ${dayLbl} splits rooms (${a.classroom.roomNumber} -> ${b.classroom.roomNumber}) across 2-hour block`
+        );
+      }
+    }
   }
 
   // Evaluate HC-16: Day Start Time & contiguity

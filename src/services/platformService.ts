@@ -1,4 +1,5 @@
 import {
+  arrayUnion,
   collection,
   doc,
   getDoc,
@@ -266,8 +267,23 @@ export function doesNotificationMatchUser(item: NotificationItem, user: User): b
     return targetUid === user.uid;
   }
 
-  // Owners see all platform announcements/notifications in audit/feed
-  if (userRole === 'OFFICIAL_OWNER') return true;
+  // Owners see global announcements, platform updates, and Owner-targeted items — never private college-internal tickets
+  if (userRole === 'OFFICIAL_OWNER') {
+    const ownerRoles = (item.targetRoles || []).map((r) => r.toUpperCase());
+    const rRole = (item.recipientRole || '').trim().toUpperCase();
+    const cIdOwner = (item.collegeId || '').trim();
+    const explicitOwner =
+      ownerRoles.includes('OFFICIAL_OWNER') ||
+      rRole === 'OFFICIAL_OWNER' ||
+      rRole === 'ALL' ||
+      rRole === 'ALL_USERS' ||
+      ownerRoles.includes('ALL');
+    const globalBroadcast =
+      cIdOwner === 'ALL_COLLEGES' ||
+      cIdOwner === 'GLOBAL' ||
+      Boolean(item.announcementId);
+    return explicitOwner || globalBroadcast;
+  }
 
   // Custom email targeting check
   if (item.customUserEmails && item.customUserEmails.length > 0) {
@@ -323,79 +339,110 @@ const NOTIF_CACHE_PREFIX = 'campus_notif_history_v1_';
 
 export async function fetchUserNotifications(user: User): Promise<HydratedNotification[]> {
   try {
-    const [notifsSnap, annsSnap, updatesSnap, statesSnap] = await Promise.all([
+    const [notifsRes, annsRes, updatesRes, statesRes] = await Promise.allSettled([
       getDocs(collection(db, COLLECTIONS.NOTIFICATIONS)),
       getDocs(collection(db, COLLECTIONS.ANNOUNCEMENTS)),
       getDocs(collection(db, COLLECTIONS.PLATFORM_UPDATES)),
       getDocs(query(collection(db, COLLECTIONS.USER_NOTIFICATIONS), where('userUid', '==', user.uid))),
     ]);
 
+    if (
+      notifsRes.status === 'rejected' &&
+      annsRes.status === 'rejected' &&
+      updatesRes.status === 'rejected'
+    ) {
+      throw notifsRes.reason || new Error('Unable to reach Firestore notifications.');
+    }
+
     const stateMap = new Map<string, UserNotificationState>();
-    statesSnap.docs.forEach((d) => {
-      const s = d.data() as UserNotificationState;
-      stateMap.set(s.notificationId, s);
-    });
+    if (statesRes.status === 'fulfilled') {
+      statesRes.value.docs.forEach((d) => {
+        const s = d.data() as UserNotificationState;
+        if (s.notificationId) stateMap.set(s.notificationId, s);
+      });
+    }
 
     const dedup = new Map<string, NotificationItem>();
 
     // 1. Notifications collection
-    notifsSnap.docs.forEach((d) => {
-      const item = { ...(d.data() as NotificationItem), id: (d.data() as any).id || d.id };
-      if (!doesNotificationMatchUser(item, user)) return;
-      const key = item.announcementId || item.id;
-      // Prefer college-specific doc over global doc if both exist
-      if (!dedup.has(key) || (item.collegeId && item.collegeId !== 'ALL_COLLEGES')) {
-        dedup.set(key, item);
-      }
-    });
+    if (notifsRes.status === 'fulfilled') {
+      notifsRes.value.docs.forEach((d) => {
+        const raw = d.data() as any;
+        const item: NotificationItem = {
+          ...(raw as NotificationItem),
+          id: raw.id || d.id,
+          title: raw.title || raw.subject || 'Notification',
+          message: raw.message || raw.description || raw.body || '',
+        };
+        if (!doesNotificationMatchUser(item, user)) return;
+        const key = item.announcementId || item.id;
+        if (!dedup.has(key) || (item.collegeId && item.collegeId !== 'ALL_COLLEGES')) {
+          dedup.set(key, item);
+        }
+      });
+    }
 
     // 2. Canonical Announcements collection (covers offline or missed fan-outs)
-    annsSnap.docs.forEach((d) => {
-      const a = { ...(d.data() as Announcement), id: (d.data() as any).id || d.id };
-      if (a.active === false) return;
-      const synthetic: NotificationItem = {
-        id: a.id,
-        announcementId: a.id,
-        title: a.title,
-        message: a.message,
-        type: a.category || 'ANNOUNCEMENT',
-        category: a.category,
-        collegeId: a.audienceScope === 'SPECIFIC_COLLEGE' ? a.targetCollegeId || '' : 'ALL_COLLEGES',
-        targetRoles: a.targetRoles,
-        customUserEmails: a.customEmails,
-        senderRole: 'OFFICIAL_OWNER',
-        senderName: a.publishedByName || 'Official Owner',
-        timestamp: String(a.createdAt || Date.now()),
-        createdAt: a.createdAt,
-      };
-      if (!doesNotificationMatchUser(synthetic, user)) return;
-      if (!dedup.has(a.id)) dedup.set(a.id, synthetic);
-    });
+    if (annsRes.status === 'fulfilled') {
+      annsRes.value.docs.forEach((d) => {
+        const a = { ...(d.data() as Announcement), id: (d.data() as any).id || d.id };
+        if (a.active === false) return;
+        const synthetic: NotificationItem = {
+          id: a.id,
+          announcementId: a.id,
+          title: a.title || 'Announcement',
+          message: a.message || '',
+          type: a.category || 'ANNOUNCEMENT',
+          category: a.category,
+          collegeId: a.audienceScope === 'SPECIFIC_COLLEGE' ? a.targetCollegeId || '' : 'ALL_COLLEGES',
+          targetRoles: a.targetRoles,
+          customUserEmails: a.customEmails,
+          senderRole: 'OFFICIAL_OWNER',
+          senderName: a.publishedByName || 'Official Owner',
+          timestamp: String(a.createdAt || Date.now()),
+          createdAt: a.createdAt,
+        };
+        if (!doesNotificationMatchUser(synthetic, user)) return;
+        if (!dedup.has(a.id)) dedup.set(a.id, synthetic);
+      });
+    }
 
-    // 3. Android & Owner platformUpdates collection (e.g. UPDATE_1796402868447)
-    updatesSnap.docs.forEach((d) => {
-      const u = { ...(d.data() as PlatformUpdate), id: (d.data() as any).id || d.id };
-      if (u.active === false || u.published === false) return;
-      const createdMs = parseTimestampMs(u.createdAt || u.timestamp);
-      const audCode = (u.audienceCode || '').toUpperCase();
-      const synthetic: NotificationItem = {
-        id: u.id,
-        announcementId: u.id,
-        title: u.title,
-        message: u.releaseNotes,
-        type: u.updateType || 'PLATFORM_UPDATE',
-        category: (u.updateTypeCode as any) || 'FEATURE',
-        collegeId:
-          audCode === 'SPECIFIC_COLLEGE' && u.targetCollegeId ? u.targetCollegeId : 'ALL_COLLEGES',
-        targetRoles: u.targetRoles && u.targetRoles.length > 0 ? u.targetRoles : ['ALL'],
-        senderRole: 'OFFICIAL_OWNER',
-        senderName: u.publishedByEmail || 'Platform Owner',
-        timestamp: String(createdMs || Date.now()),
-        createdAt: createdMs,
-      };
-      if (!doesNotificationMatchUser(synthetic, user)) return;
-      if (!dedup.has(u.id)) dedup.set(u.id, synthetic);
-    });
+    // 3. Android & Owner platformUpdates collection
+    if (updatesRes.status === 'fulfilled') {
+      updatesRes.value.docs.forEach((d) => {
+        const u = { ...(d.data() as any), id: (d.data() as any).id || d.id };
+        if (u.active === false || u.published === false) return;
+        const createdMs = parseTimestampMs(u.createdAt || u.timestamp);
+        const audCode = (u.audienceCode || '').toUpperCase();
+        const synthetic: NotificationItem = {
+          id: u.id,
+          announcementId: u.announcementId || u.id,
+          title: u.title || 'Platform Update',
+          message: u.releaseNotes || u.message || '',
+          type: u.updateType || 'PLATFORM_UPDATE',
+          category: (u.updateTypeCode as any) || 'FEATURE',
+          collegeId:
+            audCode === 'SPECIFIC_COLLEGE' && u.targetCollegeId ? u.targetCollegeId : 'ALL_COLLEGES',
+          targetRoles: u.targetRoles && u.targetRoles.length > 0 ? u.targetRoles : ['ALL'],
+          senderRole: 'OFFICIAL_OWNER',
+          senderName: u.publishedByEmail || 'Platform Owner',
+          timestamp: String(createdMs || Date.now()),
+          createdAt: createdMs,
+        };
+        if (!doesNotificationMatchUser(synthetic, user)) return;
+        const uKey = synthetic.announcementId || u.id;
+        // Skip duplicate platformUpdate if matching announcement with identical title within 5s already exists
+        const alreadyHasSameBroadcast = Array.from(dedup.values()).some(
+          (existing) =>
+            existing.announcementId &&
+            existing.title === synthetic.title &&
+            Math.abs(parseTimestampMs(existing.createdAt || existing.timestamp) - createdMs) < 5000
+        );
+        if (!dedup.has(uKey) && !alreadyHasSameBroadcast) {
+          dedup.set(uKey, synthetic);
+        }
+      });
+    }
 
     const list: HydratedNotification[] = Array.from(dedup.values())
       .map((n) => {
@@ -415,7 +462,7 @@ export async function fetchUserNotifications(user: User): Promise<HydratedNotifi
       // Ignore storage quota errors
     }
     return list;
-  } catch {
+  } catch (err) {
     // Offline fallback cache
     try {
       const cached = localStorage.getItem(`${NOTIF_CACHE_PREFIX}${user.uid}`);
@@ -423,21 +470,40 @@ export async function fetchUserNotifications(user: User): Promise<HydratedNotifi
     } catch {
       // Ignore parse errors
     }
-    return [];
+    throw err;
   }
 }
 
-export async function markNotificationRead(userUid: string, notif: NotificationItem): Promise<void> {
-  const key = notif.announcementId || notif.id;
-  const stateId = `${userUid}_${key}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const stateDoc: UserNotificationState = {
+function buildUserNotifStateDoc(userUid: string, notif: NotificationItem, now: number): UserNotificationState {
+  const key = String(notif.announcementId || notif.id || '').trim().slice(0, 120);
+  if (!userUid || !key) {
+    throw new Error('Cannot mark notification read: missing user UID or notification identifier.');
+  }
+  const stateId = `${userUid}_${key}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 120);
+  return {
     id: stateId,
     userUid,
     notificationId: key,
     read: true,
-    readAt: Date.now(),
+    readAt: now,
   };
-  await setDoc(doc(db, COLLECTIONS.USER_NOTIFICATIONS, stateId), stateDoc, { merge: true });
+}
+
+export async function markNotificationRead(userUid: string, notif: NotificationItem): Promise<void> {
+  const now = Date.now();
+  const stateDoc = buildUserNotifStateDoc(userUid, notif, now);
+  try {
+    await setDoc(doc(db, COLLECTIONS.USER_NOTIFICATIONS, stateDoc.id), stateDoc, { merge: true });
+    // If item carries both announcementId and a distinct id, persist canonical id lookup too if different
+    if (notif.announcementId && notif.id && notif.announcementId !== notif.id) {
+      const secondary = buildUserNotifStateDoc(userUid, { ...notif, announcementId: undefined }, now);
+      await setDoc(doc(db, COLLECTIONS.USER_NOTIFICATIONS, secondary.id), secondary, { merge: true }).catch(() => {});
+    }
+  } catch (err: any) {
+    throw new Error(
+      `Failed to save read state to Firestore (${err?.code || err?.message || 'permission or network error'}).`
+    );
+  }
 }
 
 export async function markAllNotificationsRead(
@@ -446,32 +512,46 @@ export async function markAllNotificationsRead(
 ): Promise<void> {
   const unread = notifs.filter((n) => !n.isRead);
   if (unread.length === 0) return;
-  const batch = writeBatch(db);
   const now = Date.now();
-  for (const n of unread) {
-    const key = n.announcementId || n.id;
-    const stateId = `${userUid}_${key}`.replace(/[^a-zA-Z0-9_-]/g, '_');
-    batch.set(
-      doc(db, COLLECTIONS.USER_NOTIFICATIONS, stateId),
-      { id: stateId, userUid, notificationId: key, read: true, readAt: now },
-      { merge: true }
+  try {
+    // Firestore batch supports max 500 ops; chunk safely at 400
+    for (let i = 0; i < unread.length; i += 400) {
+      const chunk = unread.slice(i, i + 400);
+      const batch = writeBatch(db);
+      for (const n of chunk) {
+        const stateDoc = buildUserNotifStateDoc(userUid, n, now);
+        batch.set(doc(db, COLLECTIONS.USER_NOTIFICATIONS, stateDoc.id), stateDoc, { merge: true });
+      }
+      await batch.commit();
+    }
+  } catch (err: any) {
+    throw new Error(
+      `Failed to mark all notifications as read (${err?.code || err?.message || 'Firestore write failed'}).`
     );
   }
-  await batch.commit();
 }
 
-export function subscribeUserUnreadCount(user: User, onCount: (unread: number) => void): Unsubscribe {
+export function subscribeUserNotifications(
+  user: User,
+  onData: (list: HydratedNotification[]) => void,
+  onError?: (err: any) => void
+): Unsubscribe {
   let active = true;
   const refresh = () => {
-    fetchUserNotifications(user).then((list) => {
-      if (active) onCount(list.filter((n) => !n.isRead).length);
-    });
+    fetchUserNotifications(user)
+      .then((list) => {
+        if (active) onData(list);
+      })
+      .catch((err) => {
+        if (active && onError) onError(err);
+      });
   };
   refresh();
 
   const unsub1 = onSnapshot(collection(db, COLLECTIONS.NOTIFICATIONS), () => refresh(), () => {});
   const unsub2 = onSnapshot(collection(db, COLLECTIONS.ANNOUNCEMENTS), () => refresh(), () => {});
-  const unsub3 = onSnapshot(
+  const unsub3 = onSnapshot(collection(db, COLLECTIONS.PLATFORM_UPDATES), () => refresh(), () => {});
+  const unsub4 = onSnapshot(
     query(collection(db, COLLECTIONS.USER_NOTIFICATIONS), where('userUid', '==', user.uid)),
     () => refresh(),
     () => {}
@@ -481,7 +561,16 @@ export function subscribeUserUnreadCount(user: User, onCount: (unread: number) =
     unsub1();
     unsub2();
     unsub3();
+    unsub4();
   };
+}
+
+export function subscribeUserUnreadCount(user: User, onCount: (unread: number) => void): Unsubscribe {
+  return subscribeUserNotifications(
+    user,
+    (list) => onCount(list.filter((n) => !n.isRead).length),
+    () => {}
+  );
 }
 
 // =====================================================================
@@ -978,6 +1067,9 @@ export async function submitProfileChangeRequest(
     category: 'IMPORTANT',
     recipientRole: approverTarget,
     targetRoles: [approverTarget],
+    targetType: 'PROFILE_REQUEST',
+    targetId: id,
+    targetRoute: approverTarget === 'OFFICIAL_OWNER' ? '/owner/profile-requests' : '/admin/profile-requests',
     senderName: user.name || 'User',
     senderRole: normalizeRole(user.role),
     timestamp: String(now),
@@ -1085,6 +1177,9 @@ export async function reviewProfileChangeRequest(params: {
   const reqRole = normalizeRole(req.userRole);
 
   // Strict authorization boundary check
+  if (req.userUid && req.userUid === reviewer.uid) {
+    throw new Error('Security Policy: Users cannot approve or reject their own profile change request.');
+  }
   if (reqRole === 'COLLEGE_ADMIN' && reviewerRole !== 'OFFICIAL_OWNER') {
     throw new Error('Only the Official Owner can approve or reject College Admin profile requests.');
   }
@@ -1174,6 +1269,9 @@ export async function reviewProfileChangeRequest(params: {
     targetRoles: [reqRole],
     customUserEmails: req.userEmail ? [req.userEmail.trim().toLowerCase()] : [],
     targetUserUid: req.userUid,
+    targetType: 'PROFILE_REQUEST',
+    targetId: req.id,
+    targetRoute: '/settings',
     senderRole: reviewerRole,
     senderName: reviewer.name || reviewerRole,
     timestamp: String(now),
@@ -1248,6 +1346,9 @@ export async function submitFeedbackRequest(
     category: payload.priority === 'HIGH' ? 'IMPORTANT' : 'GENERAL',
     recipientRole: approverTarget,
     targetRoles: [approverTarget],
+    targetType: 'FEEDBACK',
+    targetId: fb.id,
+    targetRoute: approverTarget === 'OFFICIAL_OWNER' ? '/owner/feedback' : '/admin/feedback',
     senderRole: normRole,
     senderName: fb.userName,
     timestamp: String(now),
@@ -1257,12 +1358,55 @@ export async function submitFeedbackRequest(
   return fb;
 }
 
+function normalizeFeedbackStatus(rawStatus: any): FeedbackStatus {
+  const s = String(rawStatus || 'SUBMITTED').trim().toUpperCase().replace(/\s+/g, '_');
+  if (s === 'PENDING' || s === 'OPEN' || s === 'NEW') return 'SUBMITTED';
+  if (s === 'UNDER_REVIEW' || s === 'REVIEWED') return 'UNDER_REVIEW';
+  if (s === 'IN_PROGRESS') return 'IN_PROGRESS';
+  if (s === 'RESOLVED' || s === 'CLOSED' || s === 'COMPLETED') return 'RESOLVED';
+  if (s === 'REJECTED' || s === 'DECLINED') return 'REJECTED';
+  return 'SUBMITTED';
+}
+
+function normalizeFeedbackDoc(docId: string, raw: any): FeedbackRequest {
+  const subject = String(raw.subject || raw.title || raw.topic || '').trim() || 'Feedback / Support Request';
+  const description =
+    String(raw.description || raw.message || raw.details || raw.body || raw.content || '').trim() ||
+    subject;
+  return {
+    id: String(raw.id || docId),
+    userUid: String(raw.userUid || raw.senderUid || raw.uid || ''),
+    userName: String(raw.userName || raw.senderName || raw.name || 'Campus User'),
+    userEmail: String(raw.userEmail || raw.email || '').trim().toLowerCase(),
+    userRole: normalizeRole(raw.userRole || raw.role || 'TEACHER'),
+    collegeId: String(raw.collegeId || ''),
+    collegeName: String(raw.collegeName || raw.collegeId || ''),
+    approverTarget: String(raw.approverTarget || 'COLLEGE_ADMIN').toUpperCase(),
+    category: String(raw.category || raw.feedbackCategory || 'OTHER').toUpperCase(),
+    subject,
+    description,
+    priority: String(raw.priority || 'MEDIUM').toUpperCase(),
+    attachmentDataUrl: raw.attachmentDataUrl || raw.attachmentUrl || undefined,
+    status: normalizeFeedbackStatus(raw.status),
+    adminResponse: raw.adminResponse || raw.response || raw.responseText || '',
+    rejectionReason: raw.rejectionReason || '',
+    reviewedByUid: raw.reviewedByUid || undefined,
+    reviewedByName: raw.reviewedByName || undefined,
+    readByUids: Array.isArray(raw.readByUids) ? raw.readByUids : [],
+    escalatedFromFeedbackId: raw.escalatedFromFeedbackId || undefined,
+    escalatedByUid: raw.escalatedByUid || undefined,
+    escalatedAt: raw.escalatedAt ? parseTimestampMs(raw.escalatedAt) : undefined,
+    createdAt: parseTimestampMs(raw.createdAt || raw.timestamp || raw.submittedAt),
+    updatedAt: parseTimestampMs(raw.updatedAt || raw.createdAt || raw.timestamp),
+  };
+}
+
 export async function fetchUserFeedbackHistory(userUid: string): Promise<FeedbackRequest[]> {
   const snap = await getDocs(
     query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('userUid', '==', userUid))
   );
   return snap.docs
-    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .map((d) => normalizeFeedbackDoc(d.id, d.data()))
     .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
 
@@ -1271,7 +1415,7 @@ export async function fetchFeedbackForCollegeAdmin(collegeId: string): Promise<F
     query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('collegeId', '==', collegeId))
   );
   return snap.docs
-    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .map((d) => normalizeFeedbackDoc(d.id, d.data()))
     .filter((f) => normalizeRole(f.userRole) !== 'COLLEGE_ADMIN' && f.approverTarget !== 'OFFICIAL_OWNER')
     .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
 }
@@ -1281,8 +1425,89 @@ export async function fetchFeedbackForOwner(): Promise<FeedbackRequest[]> {
     query(collection(db, COLLECTIONS.FEEDBACK_REQUESTS), where('approverTarget', '==', 'OFFICIAL_OWNER'))
   );
   return snap.docs
-    .map((d) => ({ ...(d.data() as FeedbackRequest), id: (d.data() as any).id || d.id }))
+    .map((d) => normalizeFeedbackDoc(d.id, d.data()))
     .sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0));
+}
+
+export async function fetchFeedbackResponses(feedbackId: string): Promise<FeedbackResponse[]> {
+  const snap = await getDocs(
+    query(collection(db, COLLECTIONS.FEEDBACK_RESPONSES), where('feedbackId', '==', feedbackId))
+  );
+  return snap.docs
+    .map((d) => ({ ...(d.data() as FeedbackResponse), id: (d.data() as any).id || d.id }))
+    .sort((a, b) => Number(a.createdAt || 0) - Number(b.createdAt || 0));
+}
+
+export async function markFeedbackRead(feedbackId: string, reviewerUid: string): Promise<void> {
+  if (!feedbackId || !reviewerUid) return;
+  await setDoc(
+    doc(db, COLLECTIONS.FEEDBACK_REQUESTS, feedbackId),
+    { readByUids: arrayUnion(reviewerUid) },
+    { merge: true }
+  );
+}
+
+export async function escalateFeedbackToOwner(params: {
+  originalFeedback: FeedbackRequest;
+  summarySubject: string;
+  summaryDescription: string;
+  adminUser: User;
+}): Promise<FeedbackRequest> {
+  const { originalFeedback, summarySubject, summaryDescription, adminUser } = params;
+  const adminRole = normalizeRole(adminUser.role);
+  if (adminRole !== 'COLLEGE_ADMIN') {
+    throw new Error('Only a College Administrator can escalate feedback summaries to the Official Owner.');
+  }
+  const cleanSubject = summarySubject.trim();
+  const cleanDesc = summaryDescription.trim();
+  if (!cleanSubject || !cleanDesc) {
+    throw new Error('Escalation summary title and description are required.');
+  }
+  const now = Date.now();
+  const escId = `FB_ESC_${now}_${Math.floor(Math.random() * 900 + 100)}`;
+  const escDoc: FeedbackRequest = {
+    id: escId,
+    userUid: adminUser.uid,
+    userName: adminUser.name || 'College Admin',
+    userEmail: (adminUser.email || '').trim().toLowerCase(),
+    userRole: 'COLLEGE_ADMIN',
+    collegeId: adminUser.collegeId || originalFeedback.collegeId,
+    collegeName: adminUser.collegeName || originalFeedback.collegeName || originalFeedback.collegeId,
+    approverTarget: 'OFFICIAL_OWNER',
+    category: originalFeedback.category || 'SUGGEST_IMPROVEMENT',
+    subject: cleanSubject,
+    description: cleanDesc,
+    priority: (originalFeedback.priority as any) || 'MEDIUM',
+    status: 'SUBMITTED',
+    escalatedFromFeedbackId: originalFeedback.id,
+    escalatedByUid: adminUser.uid,
+    escalatedAt: now,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await setDoc(doc(db, COLLECTIONS.FEEDBACK_REQUESTS, escId), JSON.parse(JSON.stringify(escDoc)));
+
+  const notifId = `NOTIF_FB_ESC_${now}`;
+  await setDoc(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: 'ALL',
+    targetCollegeIds: [escDoc.collegeId],
+    title: `Admin Escalated Feedback: ${cleanSubject}`,
+    message: `${escDoc.userName} (${escDoc.collegeName}) escalated a summary (${cleanSubject}). Reference: ${originalFeedback.id}`,
+    type: 'IMPORTANT',
+    category: 'IMPORTANT',
+    recipientRole: 'OFFICIAL_OWNER',
+    targetRoles: ['OFFICIAL_OWNER'],
+    targetType: 'FEEDBACK',
+    targetId: escId,
+    targetRoute: '/owner/feedback',
+    senderRole: 'COLLEGE_ADMIN',
+    senderName: escDoc.userName,
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  return escDoc;
 }
 
 export async function updateFeedbackStatus(params: {
@@ -1307,6 +1532,7 @@ export async function updateFeedbackStatus(params: {
       rejectionReason: status === 'REJECTED' ? cleanResp || 'Declined by administrator.' : '',
       reviewedByUid: reviewer.uid,
       reviewedByName: reviewer.name || reviewerRole,
+      readByUids: arrayUnion(reviewer.uid),
       updatedAt: now,
     },
     { merge: true }
@@ -1341,6 +1567,9 @@ export async function updateFeedbackStatus(params: {
     targetRoles: [normalizeRole(feedback.userRole)],
     customUserEmails: feedback.userEmail ? [feedback.userEmail.trim().toLowerCase()] : [],
     targetUserUid: feedback.userUid,
+    targetType: 'FEEDBACK',
+    targetId: feedback.id,
+    targetRoute: '/feedback',
     senderRole: reviewerRole,
     senderName: reviewer.name || reviewerRole,
     timestamp: String(now),

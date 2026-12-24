@@ -14,6 +14,7 @@ import {
   DocumentSnapshot,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   setDoc,
   where,
@@ -363,6 +364,53 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
     return () => unsub();
   }, []);
+
+  // Keep signed-in user profile synchronized in real time when Admin/Owner approves profile changes
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || !currentUser) return;
+    if ((currentUser.role || '').toUpperCase() === 'OFFICIAL_OWNER') return;
+
+    const unsub = onSnapshot(
+      doc(db, COLLECTIONS.USERS, uid),
+      (snap) => {
+        if (!snap.exists() || registeringRef.current) return;
+        const data = snap.data() as any;
+        const acctStatus = String(data.accountStatus || '').toUpperCase();
+        if (data.active === false || acctStatus === 'DEACTIVATED' || acctStatus === 'ARCHIVED') {
+          loadProfileForSession(auth.currentUser);
+          return;
+        }
+        setCurrentUser((prev) => {
+          if (!prev) return prev;
+          const nextName = data.name ?? prev.name;
+          const nextPhone = data.phone ?? prev.phone;
+          const nextSemester = data.semester != null ? String(data.semester) : prev.semester;
+          const nextSection = data.sectionId ?? data.section ?? prev.sectionId;
+          const nextPhoto = data.photoUrl ?? prev.photoUrl;
+          if (
+            nextName === prev.name &&
+            nextPhone === prev.phone &&
+            nextSemester === prev.semester &&
+            nextSection === prev.sectionId &&
+            nextPhoto === prev.photoUrl
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            name: nextName,
+            phone: nextPhone,
+            semester: nextSemester,
+            sectionId: nextSection,
+            photoUrl: nextPhoto,
+          };
+        });
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [firebaseUser?.uid, currentUser?.role]);
 
   const loginStandard = async (email: string, password: string) => {
     const cleanEmail = email.trim();

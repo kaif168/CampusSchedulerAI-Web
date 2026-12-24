@@ -58,6 +58,7 @@ function useStudentScheduleData() {
   const [sessions, setSessions] = useState<ClassSession[]>([]);
   const [timetable, setTimetable] = useState<Timetable | null>(null);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   const studentDeptId = studentProfile?.departmentId || currentUser?.departmentId || '';
   const studentSem =
@@ -66,8 +67,9 @@ function useStudentScheduleData() {
     normalizeSection(studentProfile?.sectionName || studentProfile?.section || currentUser?.sectionId) || 'A';
   const studentBatch = ((studentProfile as any)?.batch || '').trim();
 
-  useEffect(() => {
+  const reload = React.useCallback(() => {
     setLoading(true);
+    setError('');
     Promise.all([
       fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId),
       fetchCollection<Subject>(COLLECTIONS.SUBJECTS, collegeId),
@@ -97,7 +99,7 @@ function useStudentScheduleData() {
             (!t.section || normalizeSection(t.section) === resolvedSec) &&
             (!resolvedDept || !t.departmentId || t.departmentId === resolvedDept)
         );
-        if (matchedTt) setTimetable(matchedTt);
+        setTimetable(matchedTt || null);
 
         const matchedCs = cs.filter(
           (s) =>
@@ -130,10 +132,19 @@ function useStudentScheduleData() {
               duration: sl.duration || 1,
             }))
           );
+        } else {
+          setSessions([]);
         }
+      })
+      .catch((err: any) => {
+        setError(err?.message || 'Failed to load student overview data from Firestore.');
       })
       .finally(() => setLoading(false));
   }, [collegeId, currentUser?.uid, currentUser?.semester, currentUser?.sectionId, currentUser?.departmentId]);
+
+  useEffect(() => {
+    reload();
+  }, [reload]);
 
   const eligibleSubjectIds = new Set<string>();
   const eligibleSubjectNames = new Set<string>();
@@ -161,6 +172,8 @@ function useStudentScheduleData() {
     sessions,
     timetable,
     loading,
+    error,
+    reload,
   };
 }
 
@@ -466,7 +479,8 @@ export function StudentAttendancePage() {
 export const StudentAcademicsPage = StudentAttendancePage;
 
 export function StudentOverviewPage() {
-  const { currentUser, studentProfile, studentSem, studentSec, subjects, sessions } = useStudentScheduleData();
+  const { currentUser, studentProfile, studentSem, studentSec, subjects, sessions, loading, error, reload } =
+    useStudentScheduleData();
   const navigate = useNavigate();
 
   return (
@@ -475,12 +489,21 @@ export function StudentOverviewPage() {
       subtitle={`Enrolled Curriculum Summary • Semester ${studentSem} Section ${studentSec}`}
     >
       <div className="space-y-5">
+        {error && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 flex items-center justify-between gap-2">
+            <span>{error}</span>
+            <button type="button" onClick={reload} className="underline">Retry</button>
+          </div>
+        )}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
           <div className="space-y-1">
             <p className="text-slate-500 font-semibold">Student Identity</p>
             <p className="text-base font-extrabold text-slate-900">{currentUser?.name}</p>
             <p className="text-slate-600">Email: {currentUser?.email}</p>
             <p className="text-slate-600">USN / Roll No: {studentProfile?.usn || currentUser?.usn || 'Assigned'}</p>
+            {(studentProfile?.phone || currentUser?.phone) && (
+              <p className="text-slate-600">Phone: {studentProfile?.phone || currentUser?.phone}</p>
+            )}
           </div>
           <div className="space-y-1">
             <p className="text-slate-500 font-semibold">Academic Enrollment</p>
@@ -493,11 +516,11 @@ export function StudentOverviewPage() {
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <p className="text-xs text-slate-500">Semester Subjects</p>
-            <p className="text-2xl font-extrabold text-campus-800 mt-1">{subjects.length}</p>
+            <p className="text-2xl font-extrabold text-campus-800 mt-1">{loading ? '—' : subjects.length}</p>
           </div>
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <p className="text-xs text-slate-500">Weekly Sessions</p>
-            <p className="text-2xl font-extrabold text-slate-900 mt-1">{sessions.length}</p>
+            <p className="text-2xl font-extrabold text-slate-900 mt-1">{loading ? '—' : sessions.length}</p>
           </div>
           <button onClick={() => navigate('/student/attendance')} className="bg-white p-4 rounded-xl border border-slate-200 hover:border-campus-600 text-left">
             <p className="text-xs text-slate-500">Attendance</p>
@@ -507,6 +530,39 @@ export function StudentOverviewPage() {
             <p className="text-xs text-slate-500">Course Work</p>
             <p className="text-xs font-bold text-campus-700 mt-2">Open Course Work →</p>
           </button>
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-bold text-slate-900">Enrolled Subjects for Semester {studentSem}</h3>
+            <button
+              type="button"
+              onClick={reload}
+              className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-[11px] font-bold text-slate-700"
+            >
+              Refresh
+            </button>
+          </div>
+          {loading ? (
+            <p className="text-xs text-slate-500">Loading academic overview...</p>
+          ) : subjects.length === 0 ? (
+            <p className="text-xs text-slate-500">No subjects mapped yet for your semester and department.</p>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+              {subjects.map((sub) => (
+                <div key={sub.id} className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 space-y-1">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-campus-700">{sub.code || sub.subjectCode}</span>
+                    <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${sub.isLab ? 'bg-emerald-50 text-emerald-700' : 'bg-blue-50 text-campus-800'}`}>
+                      {sub.isLab ? '2h LAB' : 'THEORY'}
+                    </span>
+                  </div>
+                  <p className="font-bold text-slate-900">{sub.name || sub.subjectName}</p>
+                  <p className="text-[11px] text-slate-500">{sub.credits} Credits • {sub.weeklyHoursRequired} hrs/wk</p>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </DashboardLayout>

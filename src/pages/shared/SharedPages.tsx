@@ -1,13 +1,17 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   Bell,
+  Check,
   CheckCheck,
   CheckCircle2,
+  ExternalLink,
   HelpCircle,
   MessageSquare,
   Monitor,
   Moon,
+  RefreshCw,
   Send,
   Settings,
   Sparkles,
@@ -26,6 +30,7 @@ import {
   HydratedNotification,
   markAllNotificationsRead,
   markNotificationRead,
+  subscribeUserNotifications,
   submitProfileChangeRequest,
 } from '../../services/platformService';
 import {
@@ -154,6 +159,7 @@ export function AiAssistantPage() {
 
 export function NotificationsPage() {
   const { currentUser } = useAuth();
+  const navigate = useNavigate();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
   const [notifs, setNotifs] = useState<HydratedNotification[]>([]);
   const [reminders, setReminders] = useState<ReminderItem[]>([]);
@@ -162,10 +168,15 @@ export function NotificationsPage() {
   const [filter, setFilter] = useState<'ALL' | 'UNREAD' | 'IMPORTANT'>('ALL');
   const [selectedNotif, setSelectedNotif] = useState<HydratedNotification | null>(null);
   const [loading, setLoading] = useState(true);
+  const [markingId, setMarkingId] = useState<string | null>(null);
+  const [markingAll, setMarkingAll] = useState(false);
+  const [notifError, setNotifError] = useState('');
+  const [notifSuccess, setNotifSuccess] = useState('');
 
   const load = async () => {
     if (!currentUser) return;
     setLoading(true);
+    setNotifError('');
     try {
       const [nList, remList] = await Promise.all([
         fetchUserNotifications(currentUser),
@@ -173,29 +184,97 @@ export function NotificationsPage() {
       ]);
       setNotifs(nList);
       setReminders(remList.filter((x) => x.userUid === currentUser.uid));
+    } catch (err: any) {
+      setNotifError(err?.message || 'Unable to load notifications from Firestore.');
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    load();
+    if (!currentUser) return;
+    setLoading(true);
+    setNotifError('');
+    const unsub = subscribeUserNotifications(
+      currentUser,
+      (list) => {
+        setNotifs(list);
+        setLoading(false);
+      },
+      (err) => {
+        setNotifError(err?.message || 'Failed to sync notifications from Firestore.');
+        setLoading(false);
+      }
+    );
+    fetchCollection<ReminderItem>(COLLECTIONS.REMINDERS)
+      .then((remList) => setReminders(remList.filter((x) => x.userUid === currentUser.uid)))
+      .catch(() => {});
+    return () => unsub();
   }, [collegeId, currentUser?.uid]);
+
+  const persistSingleRead = async (item: HydratedNotification) => {
+    if (!currentUser || item.isRead) return;
+    setNotifError('');
+    setNotifSuccess('');
+    setMarkingId(item.id);
+    try {
+      await markNotificationRead(currentUser.uid, item);
+      setNotifs((prev) => prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n)));
+      setSelectedNotif((prev) => (prev && prev.id === item.id ? { ...prev, isRead: true } : prev));
+      setNotifSuccess('Marked as Read and persisted to Firestore.');
+    } catch (err: any) {
+      setNotifError(err?.message || 'Could not persist read state. Please retry.');
+    } finally {
+      setMarkingId(null);
+    }
+  };
 
   const openAnnouncement = async (item: HydratedNotification) => {
     setSelectedNotif(item);
-    if (!item.isRead && currentUser) {
-      setNotifs((prev) =>
-        prev.map((n) => (n.id === item.id ? { ...n, isRead: true } : n))
-      );
-      await markNotificationRead(currentUser.uid, item).catch(() => {});
+    if (!item.isRead) {
+      await persistSingleRead(item);
     }
   };
 
   const handleMarkAllRead = async () => {
     if (!currentUser) return;
-    setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
-    await markAllNotificationsRead(currentUser.uid, notifs).catch(() => {});
+    setNotifError('');
+    setNotifSuccess('');
+    setMarkingAll(true);
+    try {
+      await markAllNotificationsRead(currentUser.uid, notifs);
+      setNotifs((prev) => prev.map((n) => ({ ...n, isRead: true })));
+      setSelectedNotif((prev) => (prev ? { ...prev, isRead: true } : prev));
+      setNotifSuccess('All unread notifications marked as Read.');
+    } catch (err: any) {
+      setNotifError(err?.message || 'Could not mark all notifications as read.');
+    } finally {
+      setMarkingAll(false);
+    }
+  };
+
+  const resolveDestinationRoute = (item: HydratedNotification): string | null => {
+    if (item.targetRoute) return item.targetRoute;
+    const t = `${item.type || ''} ${item.title || ''}`.toLowerCase();
+    const role = (currentUser?.role || '').toUpperCase();
+    if (t.includes('profile')) {
+      if (role === 'OFFICIAL_OWNER') return '/owner/profile-requests';
+      if ((t.includes('request:') || t.includes('submitted')) && (role === 'COLLEGE_ADMIN' || role === 'ADMIN' || role === 'HOD')) {
+        return '/admin/profile-requests';
+      }
+      return '/settings';
+    }
+    if (t.includes('feedback')) {
+      if (role === 'OFFICIAL_OWNER') return '/owner/feedback';
+      if ((t.includes('new ') || t.includes('escalated')) && (role === 'COLLEGE_ADMIN' || role === 'ADMIN' || role === 'HOD')) {
+        return '/admin/feedback';
+      }
+      return '/feedback';
+    }
+    if (t.includes('registration') && (role === 'COLLEGE_ADMIN' || role === 'ADMIN' || role === 'HOD')) {
+      return '/admin/registrations';
+    }
+    return null;
   };
 
   const unreadCount = notifs.filter((n) => !n.isRead).length;
@@ -251,14 +330,40 @@ export function NotificationsPage() {
               ))}
               {unreadCount > 0 && (
                 <button
+                  type="button"
                   onClick={handleMarkAllRead}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100"
+                  disabled={markingAll}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 hover:bg-emerald-100 disabled:opacity-50"
                 >
-                  <CheckCheck size={13} /> Mark All Read
+                  <CheckCheck size={13} /> {markingAll ? 'Saving...' : 'Mark All Read'}
                 </button>
               )}
+              <button
+                type="button"
+                onClick={load}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-slate-100 text-slate-700 hover:bg-slate-200"
+              >
+                <RefreshCw size={12} /> Refresh
+              </button>
             </div>
           </div>
+
+          {notifError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700 flex items-center justify-between gap-2">
+              <span>{notifError}</span>
+              <button type="button" onClick={() => setNotifError('')} className="text-red-500 hover:text-red-800">
+                <X size={14} />
+              </button>
+            </div>
+          )}
+          {notifSuccess && (
+            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-bold text-emerald-700 flex items-center justify-between gap-2">
+              <span>{notifSuccess}</span>
+              <button type="button" onClick={() => setNotifSuccess('')} className="text-emerald-600 hover:text-emerald-800">
+                <X size={13} />
+              </button>
+            </div>
+          )}
 
           {loading ? (
             <p className="text-xs text-slate-500 py-8 text-center">Loading notification history...</p>
@@ -271,11 +376,18 @@ export function NotificationsPage() {
               {filteredNotifs.map((n) => {
                 const cat = (n.category || n.type || 'GENERAL').toUpperCase();
                 return (
-                  <button
+                  <div
                     key={n.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={() => openAnnouncement(n)}
-                    className={`w-full text-left p-4 rounded-xl border transition-all ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        openAnnouncement(n);
+                      }
+                    }}
+                    className={`w-full text-left p-4 rounded-xl border transition-all cursor-pointer ${
                       n.isRead
                         ? 'border-slate-200 bg-white hover:bg-slate-50'
                         : 'border-campus-300 bg-campus-50/70 hover:bg-campus-50 shadow-sm'
@@ -301,15 +413,33 @@ export function NotificationsPage() {
                     <p className="text-xs text-slate-600 mt-1.5 line-clamp-2 whitespace-pre-wrap">
                       {n.message}
                     </p>
-                    <div className="mt-2 flex items-center justify-between text-[10px] text-slate-400">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-400">
                       <span>
                         From: {n.senderName || n.senderRole || 'Institution'} • Target: {n.recipientRole || 'ALL'}
                       </span>
-                      <span className="text-campus-700 font-semibold">
-                        {n.isRead ? 'Read • Open Details' : 'Unread • Click to Read'}
-                      </span>
+                      <div className="flex items-center gap-2">
+                        {!n.isRead ? (
+                          <button
+                            type="button"
+                            disabled={markingId === n.id}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              persistSingleRead(n);
+                            }}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] disabled:opacity-50"
+                          >
+                            <Check size={11} />
+                            {markingId === n.id ? 'Saving...' : 'Mark as Read'}
+                          </button>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 text-emerald-700 font-semibold">
+                            <CheckCircle2 size={12} /> Read
+                          </span>
+                        )}
+                        <span className="text-campus-700 font-semibold">Open Details →</span>
+                      </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>
@@ -386,17 +516,43 @@ export function NotificationsPage() {
               {selectedNotif.message}
             </div>
 
-            <div className="flex items-center justify-between pt-1">
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
-                <CheckCircle2 size={14} /> Marked as Read
-              </span>
-              <button
-                type="button"
-                onClick={() => setSelectedNotif(null)}
-                className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold"
-              >
-                Close
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              {selectedNotif.isRead ? (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                  <CheckCircle2 size={14} /> Read (Saved in Firestore)
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  disabled={markingId === selectedNotif.id}
+                  onClick={() => persistSingleRead(selectedNotif)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+                >
+                  <Check size={13} /> {markingId === selectedNotif.id ? 'Saving...' : 'Mark as Read'}
+                </button>
+              )}
+              <div className="flex items-center gap-2">
+                {resolveDestinationRoute(selectedNotif) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dest = resolveDestinationRoute(selectedNotif);
+                      setSelectedNotif(null);
+                      if (dest) navigate(dest);
+                    }}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-campus-700 text-white text-xs font-bold hover:bg-campus-800"
+                  >
+                    <ExternalLink size={13} /> Open Module
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setSelectedNotif(null)}
+                  className="px-4 py-2 rounded-xl bg-campus-700 text-white text-xs font-bold"
+                >
+                  Close
+                </button>
+              </div>
             </div>
           </div>
         </div>

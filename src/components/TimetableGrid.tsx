@@ -91,18 +91,48 @@ export function TimetableGrid({
             const isSat = day === 'Saturday';
             const pMap = dayMap.get(day) || new Map<number, TimetableSlot[]>();
 
-            const renderCell = (pNum: number) => {
+            const slotSignature = (list: TimetableSlot[]) =>
+              list
+                .map(
+                  (s) =>
+                    `${(s.subjectName || '').trim().toLowerCase()}|${(s.batch || 'ALL').trim().toUpperCase()}|${(
+                      s.teacherName ||
+                      s.facultyName ||
+                      ''
+                    )
+                      .trim()
+                      .toLowerCase()}|${(s.roomNumber || s.roomName || '').trim().toLowerCase()}`
+                )
+                .sort()
+                .join(';;');
+
+            const isLabSlotList = (list: TimetableSlot[]) =>
+              list.length > 0 &&
+              list.every((s) => !!(s.isLab || s.lab || s.classType?.toLowerCase() === 'lab'));
+
+            const shouldMergeContinuousPair = (p1: number, p2: number): boolean => {
+              const l1 = pMap.get(p1) || [];
+              const l2 = pMap.get(p2) || [];
+              return isLabSlotList(l1) && isLabSlotList(l2) && slotSignature(l1) === slotSignature(l2);
+            };
+
+            const renderCell = (pNum: number, colSpan = 1, endPeriodOverride?: number) => {
               const cellSlots = pMap.get(pNum) || [];
               if (cellSlots.length === 0) {
                 return (
-                  <td key={pNum} className="p-2 text-center text-slate-300 border-r border-slate-200">
+                  <td key={pNum} colSpan={colSpan} className="p-2 text-center text-slate-300 border-r border-slate-200">
                     —
                   </td>
                 );
               }
+              const endSlotTime =
+                endPeriodOverride && endPeriodOverride <= 8
+                  ? (pMap.get(endPeriodOverride)?.[0]?.endTime || PERIODS[endPeriodOverride - 1]?.time.split(' - ')[1])
+                  : null;
               return (
                 <td
                   key={pNum}
+                  colSpan={colSpan}
                   className={`p-1.5 align-top border-r border-slate-200 ${
                     cellSlots.some((s) => s.isLab || s.lab || s.classType?.toLowerCase() === 'lab')
                       ? 'bg-emerald-50/70'
@@ -110,6 +140,11 @@ export function TimetableGrid({
                   }`}
                 >
                   <div className="space-y-1">
+                    {colSpan === 2 && (
+                      <div className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-800 text-center bg-emerald-100/80 rounded py-0.5 px-1">
+                        Continuous 2-Hr Lab ({cellSlots[0].startTime} – {endSlotTime || 'Block'})
+                      </div>
+                    )}
                     {cellSlots.map((s, idx) => {
                       const isLab = !!(s.isLab || s.lab || s.classType?.toLowerCase() === 'lab');
                       const bTag = s.batch && s.batch.toUpperCase() !== 'ALL' ? s.batch : null;
@@ -152,6 +187,28 @@ export function TimetableGrid({
               );
             };
 
+            const renderPeriodSequence = (periods: number[]) => {
+              const els: React.ReactNode[] = [];
+              for (let i = 0; i < periods.length; i++) {
+                const p = periods[i];
+                const nextP = periods[i + 1];
+                if (
+                  nextP === p + 1 &&
+                  ((p === 2 && nextP === 3) ||
+                    (p === 4 && nextP === 5) ||
+                    (p === 6 && nextP === 7) ||
+                    (p === 7 && nextP === 8)) &&
+                  shouldMergeContinuousPair(p, nextP)
+                ) {
+                  els.push(renderCell(p, 2, nextP));
+                  i++;
+                } else {
+                  els.push(renderCell(p, 1));
+                }
+              }
+              return els;
+            };
+
             return (
               <tr key={day} className="border-t border-slate-200 hover:bg-slate-50/50">
                 <td className="p-2.5 font-bold text-campus-800 bg-campus-50 border-r border-slate-200">
@@ -163,7 +220,7 @@ export function TimetableGrid({
                 {renderCell(1)}
                 {dIdx === 0 && (
                   <td
-                    rowSpan={WORKING_DAYS.length}
+                    rowSpan={activeDays.length}
                     className="bg-amber-50 border-r border-slate-200 text-center align-middle font-bold text-amber-800 text-[10px]"
                   >
                     <div className="[writing-mode:vertical-rl] rotate-180 mx-auto tracking-widest">
@@ -171,10 +228,10 @@ export function TimetableGrid({
                     </div>
                   </td>
                 )}
-                {[2, 3, 4, 5].map(renderCell)}
+                {renderPeriodSequence([2, 3, 4, 5])}
                 {dIdx === 0 && (
                   <td
-                    rowSpan={WORKING_DAYS.length}
+                    rowSpan={activeDays.length}
                     className="bg-amber-50 border-r border-slate-200 text-center align-middle font-bold text-amber-800 text-[10px]"
                   >
                     <div className="[writing-mode:vertical-rl] rotate-180 mx-auto tracking-widest">
@@ -193,7 +250,7 @@ export function TimetableGrid({
                     </div>
                   </td>
                 ) : (
-                  [6, 7, 8].map(renderCell)
+                  renderPeriodSequence([6, 7, 8])
                 )}
               </tr>
             );

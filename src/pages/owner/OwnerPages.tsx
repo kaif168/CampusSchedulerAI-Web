@@ -807,13 +807,28 @@ export function OwnerAnalyticsPage() {
     users: [],
     timetables: [],
   });
+  const [loading, setLoading] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  useEffect(() => {
+  const loadAnalytics = () => {
+    setLoading(true);
+    setErrorMsg('');
     Promise.all([
       fetchAllCollection<College>(COLLECTIONS.COLLEGES),
       fetchAllCollection<User>(COLLECTIONS.USERS),
       fetchAllCollection<Timetable>(COLLECTIONS.TIMETABLES),
-    ]).then(([colleges, users, timetables]) => setData({ colleges, users, timetables }));
+    ])
+      .then(([colleges, users, timetables]) => {
+        setData({ colleges, users, timetables });
+        setLastUpdated(new Date().toLocaleTimeString('en-IN', { timeZone: 'Asia/Kolkata' }));
+      })
+      .catch((err: any) => setErrorMsg(err?.message || 'Unable to load cross-tenant analytics.'))
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => {
+    loadAnalytics();
   }, []);
 
   const roleCounts = data.users.reduce<Record<string, number>>((acc, u) => {
@@ -823,8 +838,24 @@ export function OwnerAnalyticsPage() {
   }, {});
 
   return (
-    <DashboardLayout title="Cross-Tenant Analytics" subtitle="Live Firestore metrics across all institutions">
+    <DashboardLayout title="Cross-Tenant Analytics" subtitle="On-demand Firestore metrics across all institutions">
       <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-white p-4 rounded-2xl border border-slate-200 text-xs">
+          <span className="text-slate-600 font-semibold">
+            {loading ? 'Refreshing platform counts...' : `Last refreshed: ${lastUpdated || 'Just now'} IST`}
+          </span>
+          <button
+            type="button"
+            onClick={loadAnalytics}
+            disabled={loading}
+            className="px-3 py-1.5 rounded-lg bg-campus-700 text-white font-bold"
+          >
+            Refresh Counts
+          </button>
+        </div>
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-bold text-red-700">{errorMsg}</div>
+        )}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-5 rounded-2xl border border-slate-200">
             <p className="text-xs text-slate-500 font-semibold">Registered Colleges</p>

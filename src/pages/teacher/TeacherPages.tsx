@@ -19,6 +19,8 @@ import {
 import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import {
+  computeFacultyWorkloadHours,
+  expandSessionPeriodNumbers,
   findTeacherSingleNextClass,
 } from '../../engine/academicEngines';
 import {
@@ -1128,7 +1130,7 @@ export function TeacherWorkloadAvailabilityPage() {
   const { currentUser, sessions, leaves } = useTeacherData();
   const [day, setDay] = useState('Monday');
   const maxLimit = getWorkloadForDesignation(currentUser?.designation);
-  const scheduled = sessions.reduce((a, s) => a + (s.duration || 1), 0);
+  const scheduled = computeFacultyWorkloadHours(sessions);
 
   const periodTimes = [
     '08:20 AM - 09:00 AM',
@@ -1178,24 +1180,30 @@ export function TeacherWorkloadAvailabilityPage() {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {periodTimes.map((t, idx) => {
               const pNum = idx + 1;
-              const match = daySessions.find((s) => deducePeriodNumber(s.startTime) === pNum);
+              if (day === 'Saturday' && pNum > 5) return null;
+              const matches = daySessions.filter((s) => expandSessionPeriodNumbers(s).includes(pNum));
               return (
                 <div
                   key={pNum}
                   className={`p-3.5 rounded-xl border ${
-                    match ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'
+                    matches.length > 0 ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50/70 border-emerald-200'
                   }`}
                 >
                   <div className="flex justify-between text-[11px] font-bold">
                     <span>Period {pNum}</span>
-                    <span className={match ? 'text-amber-800' : 'text-emerald-700'}>
-                      {match ? 'OCCUPIED' : 'FREE'}
+                    <span className={matches.length > 0 ? 'text-amber-800' : 'text-emerald-700'}>
+                      {matches.length > 0 ? 'OCCUPIED' : 'FREE'}
                     </span>
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">{t}</div>
-                  {match && (
-                    <div className="mt-2 text-xs font-bold text-slate-900">
-                      {match.subjectName} (Sem {match.semester} {match.section})
+                  {matches.length > 0 && (
+                    <div className="mt-2 space-y-1 text-xs font-bold text-slate-900">
+                      {matches.map((match, mIdx) => (
+                        <div key={mIdx}>
+                          {match.subjectName} (Sem {match.semester} {match.section}
+                          {match.batch && match.batch !== 'ALL' ? ` • ${match.batch}` : ''})
+                        </div>
+                      ))}
                     </div>
                   )}
                 </div>

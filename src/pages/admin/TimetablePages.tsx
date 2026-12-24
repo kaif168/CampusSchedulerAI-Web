@@ -455,12 +455,27 @@ export function TimetableGeneratorPage() {
 
       setResult(best);
       setPreviewTimetable(tt);
+      if (best.unschedulableConflicts && best.unschedulableConflicts.length > 0) {
+        setStatusMsg(
+          `Scheduling Conflict Detected (${best.unschedulableConflicts.length}): ${best.unschedulableConflicts.join(' | ')}`
+        );
+      } else if (best.hardViolations > 0) {
+        setStatusMsg(
+          `Generated with ${best.hardViolations} hard constraint violation(s). Review XAI Audit before publishing.`
+        );
+      } else {
+        setStatusMsg('Timetable generated with 0 hard conflicts and atomic continuous 2-hour lab blocks!');
+      }
       setGenerating(false);
     }, 50);
   };
 
   const handlePublish = async () => {
     if (!previewTimetable || !result) return;
+    if (result.unschedulableConflicts && result.unschedulableConflicts.length > 0) {
+      setStatusMsg('Cannot publish: resolve the continuous 2-hour lab conflict(s) shown above first.');
+      return;
+    }
     setPublishing(true);
     try {
       const timetableId = `TT_${collegeId}_SEM${semester}_${section}_${Date.now()}`;

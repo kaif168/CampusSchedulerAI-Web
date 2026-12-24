@@ -552,6 +552,10 @@ export interface NotificationItem {
   recipientRole?: string;
   targetRoles?: string[];
   customUserEmails?: string[];
+  targetUserUid?: string;
+  targetType?: string;
+  targetId?: string;
+  targetRoute?: string;
   senderRole?: string;
   senderName?: string;
   timestamp: string | number;
@@ -800,6 +804,10 @@ export interface FeedbackRequest {
   rejectionReason?: string;
   reviewedByUid?: string;
   reviewedByName?: string;
+  readByUids?: string[];
+  escalatedFromFeedbackId?: string;
+  escalatedByUid?: string;
+  escalatedAt?: number;
   createdAt: number;
   updatedAt?: number;
 }
