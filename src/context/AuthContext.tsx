@@ -74,27 +74,71 @@ function emailToKey(email: string): string {
 async function findDocByUidOrEmail(
   colName: string,
   uid: string,
-  email: string
+  email: string,
+  options?: { collegeId?: string; allowFullScan?: boolean; rawEmail?: string }
 ): Promise<DocumentSnapshot | null> {
-  if (uid) {
-    const direct = await getDoc(doc(db, colName, uid));
-    if (direct.exists()) return direct;
+  const collegeId = options?.collegeId?.trim();
+  const allowFullScan = options?.allowFullScan === true;
+  const rawEmail = (options?.rawEmail || '').trim();
 
-    const byUidField = await getDocs(query(collection(db, colName), where('uid', '==', uid)));
-    if (!byUidField.empty) return byUidField.docs[0];
+  if (uid) {
+    try {
+      const direct = await getDoc(doc(db, colName, uid));
+      if (direct.exists()) return direct;
+    } catch {
+      // Non-fatal: doc may not exist or require query constraint
+    }
+
+    if (collegeId) {
+      try {
+        const byCollegeUid = await getDocs(
+          query(collection(db, colName), where('collegeId', '==', collegeId), where('uid', '==', uid))
+        );
+        if (!byCollegeUid.empty) return byCollegeUid.docs[0];
+      } catch {}
+    }
+
+    try {
+      const byUidField = await getDocs(query(collection(db, colName), where('uid', '==', uid)));
+      if (!byUidField.empty) return byUidField.docs[0];
+    } catch {}
   }
 
   if (email) {
-    const byKey = await getDoc(doc(db, colName, emailToKey(email)));
-    if (byKey.exists() && normalizeEmail(byKey.data()?.email) === email) return byKey;
+    try {
+      const byKey = await getDoc(doc(db, colName, emailToKey(email)));
+      if (byKey.exists() && normalizeEmail(byKey.data()?.email) === email) return byKey;
+    } catch {}
 
-    const exact = await getDocs(query(collection(db, colName), where('email', '==', email)));
-    if (!exact.empty) return exact.docs[0];
+    if (collegeId) {
+      try {
+        const byCollegeEmail = await getDocs(
+          query(collection(db, colName), where('collegeId', '==', collegeId), where('email', '==', email))
+        );
+        if (!byCollegeEmail.empty) return byCollegeEmail.docs[0];
+      } catch {}
+    }
 
-    // Case-insensitive fallback when existing Android records store mixed-case emails
-    const allSnap = await getDocs(collection(db, colName));
-    const matched = allSnap.docs.find((d) => normalizeEmail(d.data()?.email) === email);
-    if (matched) return matched;
+    try {
+      const exact = await getDocs(query(collection(db, colName), where('email', '==', email)));
+      if (!exact.empty) return exact.docs[0];
+    } catch {}
+
+    if (rawEmail && rawEmail !== email) {
+      try {
+        const exactRaw = await getDocs(query(collection(db, colName), where('email', '==', rawEmail)));
+        if (!exactRaw.empty) return exactRaw.docs[0];
+      } catch {}
+    }
+
+    if (allowFullScan) {
+      try {
+        // Case-insensitive fallback when existing Android records store mixed-case emails (users collection only)
+        const allSnap = await getDocs(collection(db, colName));
+        const matched = allSnap.docs.find((d) => normalizeEmail(d.data()?.email) === email);
+        if (matched) return matched;
+      } catch {}
+    }
   }
 
   return null;
@@ -102,83 +146,103 @@ async function findDocByUidOrEmail(
 
 async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | null> {
   const uid = fbUser.uid;
-  const email = normalizeEmail(fbUser.email);
+  const rawEmail = (fbUser.email || '').trim();
+  const email = normalizeEmail(rawEmail);
 
   let resolvedUser: User | null = null;
 
   // 1. Existing user profile in users collection (read-only — never create duplicates or overwrite)
-  const existingUserDoc = await findDocByUidOrEmail(COLLECTIONS.USERS, uid, email);
+  const existingUserDoc = await findDocByUidOrEmail(COLLECTIONS.USERS, uid, email, {
+    allowFullScan: true,
+    rawEmail,
+  });
   if (existingUserDoc) {
     resolvedUser = { ...(existingUserDoc.data() as User), uid };
   }
 
-  // 2. Existing teacher profile in faculty collection (matches Android LoginActivity fallback 2, read-only)
-  if (email || uid) {
-    const facDoc = await findDocByUidOrEmail(COLLECTIONS.FACULTY, uid, email);
-    if (facDoc) {
-      const fac = facDoc.data() as Faculty;
-      if (!resolvedUser) {
-        resolvedUser = {
-          uid,
-          facultyId: facDoc.id,
-          name: fac.name,
-          email: normalizeEmail(fac.email) || email,
-          role: 'TEACHER',
-          collegeId: fac.collegeId || 'COLLEGE_1789406176044',
-          departmentId: fac.departmentId || 'DEP_1791378689578',
-          phone: fac.phone || '',
-          designation: fac.designation || 'Faculty',
-          specialization: fac.specialization || '',
-          qualification: fac.qualification || '',
-          experience: fac.experience || '',
-          expertise: fac.expertise || '',
-          active: true,
-        };
-      } else {
-        resolvedUser.facultyId = facDoc.id;
+  // 2. Existing teacher profile in faculty collection (only needed for Teachers or missing users fallback)
+  const resolvedRoleUpper = (resolvedUser?.role || '').trim().toUpperCase();
+  if (!resolvedUser || resolvedRoleUpper === 'TEACHER' || resolvedRoleUpper === 'FACULTY') {
+    try {
+      const facDoc = await findDocByUidOrEmail(COLLECTIONS.FACULTY, uid, email, {
+        collegeId: resolvedUser?.collegeId,
+        rawEmail,
+      });
+      if (facDoc) {
+        const fac = facDoc.data() as Faculty;
+        if (!resolvedUser) {
+          resolvedUser = {
+            uid,
+            facultyId: facDoc.id,
+            name: fac.name,
+            email: normalizeEmail(fac.email) || email,
+            role: 'TEACHER',
+            collegeId: fac.collegeId || 'COLLEGE_1789406176044',
+            departmentId: fac.departmentId || 'DEP_1791378689578',
+            phone: fac.phone || '',
+            designation: fac.designation || 'Faculty',
+            specialization: fac.specialization || '',
+            qualification: fac.qualification || '',
+            experience: fac.experience || '',
+            expertise: fac.expertise || '',
+            active: true,
+          };
+        } else {
+          resolvedUser.facultyId = facDoc.id;
+        }
       }
+    } catch {
+      // Non-fatal if user already resolved from users collection
     }
   }
 
   // 3. Existing student profile in students collection (matches Android LoginActivity fallback 3, read-only)
   if (!resolvedUser) {
-    const stuDoc = await findDocByUidOrEmail(COLLECTIONS.STUDENTS, uid, email);
-    if (stuDoc) {
-      const stu = stuDoc.data() as Student;
-      resolvedUser = {
-        uid,
-        name: stu.name,
-        email: normalizeEmail(stu.email) || email,
-        role: 'STUDENT',
-        collegeId: stu.collegeId || 'COLLEGE_1789406176044',
-        departmentId: stu.departmentId || 'DEP_1791378689578',
-        phone: stu.phone || '',
-        usn: stu.usn,
-        semester: stu.semester > 0 ? `Semester ${stu.semester}` : 'Semester 7',
-        sectionId: stu.section || 'A',
-        active: true,
-      };
+    try {
+      const stuDoc = await findDocByUidOrEmail(COLLECTIONS.STUDENTS, uid, email, { rawEmail });
+      if (stuDoc) {
+        const stu = stuDoc.data() as Student;
+        resolvedUser = {
+          uid,
+          name: stu.name,
+          email: normalizeEmail(stu.email) || email,
+          role: 'STUDENT',
+          collegeId: stu.collegeId || 'COLLEGE_1789406176044',
+          departmentId: stu.departmentId || 'DEP_1791378689578',
+          phone: stu.phone || '',
+          usn: stu.usn,
+          semester: stu.semester > 0 ? `Semester ${stu.semester}` : 'Semester 7',
+          sectionId: stu.section || 'A',
+          active: true,
+        };
+      }
+    } catch {
+      // Non-fatal fallback
     }
   }
 
   // 4. Pre-provisioned invitation lookup (read-only)
   if (!resolvedUser && email) {
-    const invSnap = await getDoc(doc(db, COLLECTIONS.USER_INVITATIONS, emailToKey(email)));
-    if (invSnap.exists()) {
-      const inv = invSnap.data();
-      resolvedUser = {
-        uid,
-        name: inv.name || fbUser.displayName || email,
-        email,
-        role: inv.role || 'STUDENT',
-        collegeId: inv.collegeId || 'COLLEGE_1789406176044',
-        departmentId: inv.departmentId || 'DEP_1791378689578',
-        phone: inv.phone || '',
-        usn: inv.usn || '',
-        semester: inv.semester ? String(inv.semester) : undefined,
-        sectionId: inv.section || inv.sectionId || undefined,
-        active: true,
-      };
+    try {
+      const invDoc = await findDocByUidOrEmail(COLLECTIONS.USER_INVITATIONS, '', email, { rawEmail });
+      if (invDoc?.exists()) {
+        const inv = invDoc.data() as any;
+        resolvedUser = {
+          uid,
+          name: inv.name || fbUser.displayName || email,
+          email,
+          role: inv.role || 'STUDENT',
+          collegeId: inv.collegeId || 'COLLEGE_1789406176044',
+          departmentId: inv.departmentId || 'DEP_1791378689578',
+          phone: inv.phone || '',
+          usn: inv.usn || '',
+          semester: inv.semester ? String(inv.semester) : undefined,
+          sectionId: inv.section || inv.sectionId || undefined,
+          active: true,
+        };
+      }
+    } catch {
+      // Ignore if no invitation exists
     }
   }
 
@@ -187,7 +251,10 @@ async function resolveStandardUserProfile(fbUser: FirebaseUser): Promise<User | 
   // Hydrate Student latest semester/section/USN in memory without modifying Firestore
   if (resolvedUser.role?.toUpperCase() === 'STUDENT' && email) {
     try {
-      const stuDoc = await findDocByUidOrEmail(COLLECTIONS.STUDENTS, uid, email);
+      const stuDoc = await findDocByUidOrEmail(COLLECTIONS.STUDENTS, uid, email, {
+        collegeId: resolvedUser.collegeId,
+        rawEmail,
+      });
       if (stuDoc) {
         const s = stuDoc.data() as Student;
         if (s.semester > 0) resolvedUser.semester = `Semester ${s.semester}`;
@@ -434,7 +501,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     // If not in standard collections, check if this authenticated Firebase user is an Official Owner
-    const ownerDoc = await findDocByUidOrEmail(COLLECTIONS.OFFICIAL_OWNERS, cred.user.uid, normEmail);
+    const ownerDoc = await findDocByUidOrEmail(COLLECTIONS.OFFICIAL_OWNERS, cred.user.uid, normEmail, {
+      rawEmail: cred.user.email || cleanEmail,
+    });
     if (ownerDoc?.exists()) {
       await signOut(auth);
       sessionStorage.removeItem('campus_portal_mode');

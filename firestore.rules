@@ -107,8 +107,8 @@ service cloud.firestore {
 
     function isOfficialOwner() {
       return isAuthenticated() && (
-        request.auth.token.officialOwner == true ||
-        request.auth.token.role == 'OFFICIAL_OWNER' ||
+        ('officialOwner' in request.auth.token && request.auth.token.officialOwner == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'OFFICIAL_OWNER') ||
         (officialOwnerExists() &&
           ('active' in getOfficialOwnerData()) &&
           getOfficialOwnerData().active == true &&
@@ -116,6 +116,16 @@ service cloud.firestore {
           getOfficialOwnerData().role == 'OFFICIAL_OWNER') ||
         (isActiveUser() && userRole() in ['OFFICIAL_OWNER', 'OWNER'])
       );
+    }
+
+    function isTokenEmailMatch(data) {
+      return ('email' in data) &&
+        data.email is string &&
+        ('email' in request.auth.token) &&
+        request.auth.token.email is string &&
+        (data.email == request.auth.token.email ||
+         data.email == request.auth.token.email.lower() ||
+         data.email.lower() == request.auth.token.email.lower());
     }
 
     function isCollegeAdmin() {
@@ -859,7 +869,8 @@ service cloud.firestore {
       allow read: if isOfficialOwner() || (
         isAuthenticated() && (
           ownerId == request.auth.uid ||
-          ('email' in resource.data && resource.data.email is string && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          isTokenEmailMatch(resource.data)
         )
       );
       allow create, update: if isOfficialOwner() && isValidOfficialOwner(request.resource.data);
@@ -992,7 +1003,14 @@ service cloud.firestore {
     }
 
     match /faculty/{facultyId} {
-      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow read: if isOfficialOwner() ||
+        (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId)) ||
+        (isAuthenticated() && (
+          facultyId == request.auth.uid ||
+          facultyId == ('FAC_' + request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          isTokenEmailMatch(resource.data)
+        ));
       allow create: if (
         isOfficialOwner() ||
         (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
@@ -1004,12 +1022,28 @@ service cloud.firestore {
           ('accountStatus' in request.resource.data) && request.resource.data.accountStatus == 'PENDING' &&
           (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus == 'pending'))
       ) && isValidTenantRecord(request.resource.data);
-      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (
+        isOfficialOwner() ||
+        (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isAuthenticated() &&
+          isTokenEmailMatch(resource.data) &&
+          (!('uid' in resource.data) || resource.data.uid == null || resource.data.uid == '' || resource.data.uid == request.auth.uid) &&
+          ('uid' in request.resource.data) &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid']))
+      ) && isValidTenantRecord(request.resource.data);
       allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
     }
 
     match /students/{studentId} {
-      allow read: if isOfficialOwner() || (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
+      allow read: if isOfficialOwner() ||
+        (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId)) ||
+        (isAuthenticated() && (
+          studentId == request.auth.uid ||
+          studentId == ('STU_' + request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          isTokenEmailMatch(resource.data)
+        ));
       allow create: if (
         isOfficialOwner() ||
         (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
@@ -1021,7 +1055,16 @@ service cloud.firestore {
           ('accountStatus' in request.resource.data) && request.resource.data.accountStatus == 'PENDING' &&
           (!('approvalStatus' in request.resource.data) || request.resource.data.approvalStatus == 'pending'))
       ) && isValidTenantRecord(request.resource.data);
-      allow update: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
+      allow update: if (
+        isOfficialOwner() ||
+        (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isAuthenticated() &&
+          isTokenEmailMatch(resource.data) &&
+          (!('uid' in resource.data) || resource.data.uid == null || resource.data.uid == '' || resource.data.uid == request.auth.uid) &&
+          ('uid' in request.resource.data) &&
+          request.resource.data.uid == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['uid']))
+      ) && isValidTenantRecord(request.resource.data);
       allow delete: if isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId));
     }
 
@@ -1084,7 +1127,7 @@ service cloud.firestore {
       allow read: if isOfficialOwner() || (
         isAuthenticated() && (
           (isCollegeAdmin() && 'collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
-          ('email' in resource.data && resource.data.email is string && request.auth.token.email is string && resource.data.email.lower() == request.auth.token.email.lower())
+          isTokenEmailMatch(resource.data)
         )
       );
       allow create: if (isOfficialOwner() || (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId))) && isValidTenantRecord(request.resource.data);
