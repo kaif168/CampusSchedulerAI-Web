@@ -21,8 +21,9 @@ rules_version = '2';
 //
 // Collection: colleges/{collegeId}
 //   - id, name, code, address, contactEmail, contactPhone, active (bool)
-//   - subscriptionStatus, subscriptionPlanId, subscriptionPlanName, adminUid, adminName, adminEmail
-//   - createdAt, activatedAt, activatedByEmail
+//   - subscriptionStatus, subscriptionPlanId, subscriptionPlanName, billingCycle, subscriptionExpiresAt
+//   - subscriptionNoticeTitle, subscriptionNoticeMessage, subscriptionNoticeType, subscriptionNoticeAt
+//   - adminUid, adminName, adminEmail, createdAt, activatedAt, activatedByEmail
 //
 // Collection: platformConfig/{docId}
 //   - id, upiId, upiPayeeName, qrImageUrl, qrImageDataUrl, defaultAmountInr, cardPaymentsEnabled
@@ -354,6 +355,12 @@ service cloud.firestore {
         isValidOptionalString(data, 'subscriptionPlanName', 200) &&
         isValidOptionalString(data, 'planId', 128) &&
         isValidOptionalString(data, 'planName', 200) &&
+        isValidOptionalString(data, 'billingCycle', 64) &&
+        isValidOptionalTimestampOrNumber(data, 'subscriptionExpiresAt') &&
+        isValidOptionalString(data, 'subscriptionNoticeTitle', 300) &&
+        isValidOptionalString(data, 'subscriptionNoticeMessage', 2000) &&
+        isValidOptionalString(data, 'subscriptionNoticeType', 64) &&
+        isValidOptionalTimestampOrNumber(data, 'subscriptionNoticeAt') &&
         isValidOptionalString(data, 'adminUid', 128) &&
         isValidOptionalString(data, 'adminName', 200) &&
         isValidOptionalString(data, 'adminEmail', 254) &&
@@ -451,10 +458,13 @@ service cloud.firestore {
         ('paymentId' in data) && isValidString(data.paymentId, 1, 128) &&
         isValidOptionalString(data, 'planId', 128) &&
         ('planName' in data) && isValidString(data.planName, 1, 200) &&
+        isValidOptionalString(data, 'billingCycle', 64) &&
         ('amountInr' in data) && data.amountInr is number && data.amountInr >= 0 &&
         ('status' in data) && data.status in ['COLLEGE_ACTIVE', 'SUBSCRIPTION_EXPIRED', 'PENDING'] &&
+        isValidOptionalString(data, 'notes', 2000) &&
         isValidOptionalTimestampOrNumber(data, 'activatedAt') &&
         isValidOptionalTimestampOrNumber(data, 'expiresAt') &&
+        isValidOptionalTimestampOrNumber(data, 'lastNotifiedAt') &&
         ('activatedByUid' in data) && isValidString(data.activatedByUid, 1, 128) &&
         ('activatedByEmail' in data) && isValidString(data.activatedByEmail, 3, 254);
     }
@@ -760,6 +770,9 @@ service cloud.firestore {
         isValidOptionalList(data, 'targetRoles', 20) &&
         isValidOptionalList(data, 'customUserEmails', 500) &&
         isValidOptionalString(data, 'targetUserUid', 128) &&
+        isValidOptionalString(data, 'targetRoute', 256) &&
+        isValidOptionalString(data, 'targetType', 64) &&
+        isValidOptionalString(data, 'targetId', 128) &&
         isValidOptionalString(data, 'senderRole', 64) &&
         isValidOptionalString(data, 'senderName', 200) &&
         isValidOptionalTimestampOrNumber(data, 'createdAt');

@@ -716,9 +716,25 @@ export function PlatformUpdatesPage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <form onSubmit={handlePublish} className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3 h-fit">
-            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
-              <Send size={15} className="text-campus-700" /> Publish Owner Announcement
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                <Send size={15} className="text-campus-700" /> Publish Owner Announcement
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  setCategory('URGENT');
+                  setAudiencePreset('ALL_ADMINS');
+                  setTitle('Annual Subscription Ending Soon — Renewal Notice');
+                  setMessage(
+                    'Your institutional Annual Subscription is ending soon. Please review and renew via CampusSchedulerAI (UPI: 6363351710@ybl) to avoid service interruption.'
+                  );
+                }}
+                className="px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[10px] font-bold hover:bg-amber-100"
+              >
+                Subscription Ending Preset
+              </button>
+            </div>
             <input
               type="text"
               placeholder="Announcement Title *"
@@ -738,7 +754,7 @@ export function PlatformUpdatesPage() {
                 >
                   <option value="GENERAL">General Notice</option>
                   <option value="IMPORTANT">Important</option>
-                  <option value="URGENT">Urgent Alert</option>
+                  <option value="URGENT">Urgent / Subscription Ending</option>
                   <option value="FEATURE">New Feature</option>
                   <option value="MAINTENANCE">Maintenance</option>
                 </select>

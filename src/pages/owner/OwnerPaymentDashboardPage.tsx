@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Bell,
   CheckCircle2,
   CreditCard,
   Eye,
   Plus,
   QrCode,
   RefreshCw,
+  Send,
   Settings,
+  Share2,
   ShieldAlert,
   Upload,
   X,
@@ -16,6 +19,8 @@ import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { fetchAllCollection, saveDocument } from '../../services/firestoreService';
 import {
+  assignOrShareSubscriptionToCollege,
+  computeExpiryMsForBillingCycle,
   DEFAULT_QR_ASSET_PATH,
   fetchPaymentSettings,
   fetchSubscriptionPlans,
@@ -24,10 +29,13 @@ import {
   rejectCollegePayment,
   savePaymentSettings,
   saveSubscriptionPlan,
+  sendCollegeSubscriptionNotice,
+  shareSubscriptionPlanWithAdmins,
   verifyAndActivateCollegePayment,
 } from '../../services/platformService';
 import { compressImageFileToDataUrl } from '../../utils/imageUtils';
 import {
+  College,
   CollegePayment,
   CollegeRegistration,
   PaymentSettings,
@@ -56,6 +64,7 @@ export function OwnerPaymentDashboardPage() {
   const [payments, setPayments] = useState<CollegePayment[]>([]);
   const [registrations, setRegistrations] = useState<CollegeRegistration[]>([]);
   const [subscriptions, setSubscriptions] = useState<SubscriptionRecord[]>([]);
+  const [colleges, setColleges] = useState<College[]>([]);
   const [plans, setPlans] = useState<SubscriptionPlan[]>([]);
   const [settings, setSettings] = useState<PaymentSettings>({
     id: 'paymentSettings',
@@ -78,10 +87,33 @@ export function OwnerPaymentDashboardPage() {
 
   const [planForm, setPlanForm] = useState({
     name: '',
-    billingCycle: 'Annual',
+    billingCycle: 'ANNUAL',
     amountInr: '',
     description: '',
   });
+
+  // Assign / Share Annual Subscription to a College Admin
+  const [assignForm, setAssignForm] = useState({
+    collegeId: '',
+    planId: '',
+    planName: 'Institutional Annual Subscription',
+    billingCycle: 'ANNUAL',
+    amountInr: '9999',
+    validityDays: '365',
+    noticeMessage: '',
+  });
+
+  // Modals for Sharing Plan OR Sending "Subscription is Ending" Notice
+  const [sharingPlan, setSharingPlan] = useState<SubscriptionPlan | null>(null);
+  const [shareCollegeId, setShareCollegeId] = useState('ALL_COLLEGES');
+  const [shareMsg, setShareMsg] = useState('');
+  const [noticeModal, setNoticeModal] = useState<{
+    college: College;
+    subscription?: SubscriptionRecord;
+  } | null>(null);
+  const [noticeTitle, setNoticeTitle] = useState('');
+  const [noticeBody, setNoticeBody] = useState('');
+  const [noticeMarkExpired, setNoticeMarkExpired] = useState(false);
 
   const loadAll = async () => {
     setLoading(true);
@@ -92,6 +124,7 @@ export function OwnerPaymentDashboardPage() {
         fetchAllCollection<SubscriptionRecord>(COLLECTIONS.SUBSCRIPTION_RECORDS),
         fetchSubscriptionPlans(),
         fetchPaymentSettings(),
+        fetchAllCollection<College>(COLLECTIONS.COLLEGES),
       ]);
       const pick = <T,>(idx: number, fallback: T): T =>
         results[idx]?.status === 'fulfilled' ? (results[idx] as PromiseFulfilledResult<T>).value : fallback;
@@ -101,12 +134,17 @@ export function OwnerPaymentDashboardPage() {
       const subs = pick<SubscriptionRecord[]>(2, []);
       const pl = pick<SubscriptionPlan[]>(3, []);
       const cfg = pick<PaymentSettings>(4, settings);
+      const cols = pick<College[]>(5, []).filter((c: any) => c?.deleted !== true);
 
       setPayments([...pays].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
       setRegistrations([...regs].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
       setSubscriptions([...subs].sort((a, b) => Number(b.activatedAt || 0) - Number(a.activatedAt || 0)));
       setPlans(pl);
       setSettings(cfg);
+      setColleges(cols);
+      if (cols.length > 0 && !assignForm.collegeId) {
+        setAssignForm((prev) => ({ ...prev, collegeId: cols[0].id }));
+      }
     } catch (err: any) {
       setBanner(`Failed to load payments dashboard: ${err?.message || 'Unknown error'}`);
     } finally {
@@ -180,7 +218,7 @@ export function OwnerPaymentDashboardPage() {
       {
         id,
         name: planForm.name.trim(),
-        billingCycle: planForm.billingCycle.trim() || 'Annual',
+        billingCycle: planForm.billingCycle.trim() || 'ANNUAL',
         amountInr: amt,
         description: planForm.description.trim(),
         active: true,
@@ -188,9 +226,105 @@ export function OwnerPaymentDashboardPage() {
       },
       currentUser
     );
-    setPlanForm({ name: '', billingCycle: 'Annual', amountInr: '', description: '' });
-    setBanner(`Added subscription plan ${planForm.name.trim()} (INR ${amt}).`);
+    setPlanForm({ name: '', billingCycle: 'ANNUAL', amountInr: '', description: '' });
+    setBanner(`Added subscription plan ${planForm.name.trim()} (${planForm.billingCycle}, ₹${amt}).`);
     loadAll();
+  };
+
+  const handleAssignSubscription = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !assignForm.collegeId) {
+      setBanner('Please select a target college.');
+      return;
+    }
+    const targetCollege = colleges.find((c) => c.id === assignForm.collegeId);
+    if (!targetCollege) return;
+    setBusy(true);
+    try {
+      const days = Math.max(1, Number(assignForm.validityDays) || 365);
+      const expiresAt = Date.now() + days * 24 * 60 * 60 * 1000;
+      await assignOrShareSubscriptionToCollege({
+        college: targetCollege,
+        planId: assignForm.planId,
+        planName: assignForm.planName.trim() || 'Institutional Annual Subscription',
+        billingCycle: assignForm.billingCycle || 'ANNUAL',
+        amountInr: Number(assignForm.amountInr || 0),
+        expiresAt,
+        noticeMessage: assignForm.noticeMessage.trim() || undefined,
+        ownerUser: currentUser,
+      });
+      setBanner(
+        `Shared ${assignForm.planName} (${assignForm.billingCycle}) with ${targetCollege.name} and notified College Admin.`
+      );
+      setAssignForm((prev) => ({ ...prev, noticeMessage: '' }));
+      loadAll();
+    } catch (err: any) {
+      setBanner(`Failed to share subscription: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const openEndingNoticeModal = (col: College, sub?: SubscriptionRecord) => {
+    const expiryMs =
+      sub?.expiresAt ||
+      col.subscriptionExpiresAt ||
+      computeExpiryMsForBillingCycle(sub?.activatedAt || col.activatedAt || Date.now(), sub?.billingCycle || col.billingCycle);
+    setNoticeModal({ college: col, subscription: sub });
+    setNoticeTitle(`Subscription Ending Soon: ${col.name}`);
+    setNoticeBody(
+      `Your ${sub?.planName || col.subscriptionPlanName || 'Annual Institutional Subscription'} for ${
+        col.name
+      } is ending on ${formatDateTimeIst(expiryMs)}. Please complete annual renewal via UPI (${
+        settings.upiId || OFFICIAL_UPI_ID
+      }) or contact Official Owner (${OFFICIAL_UPI_ID}) to prevent access interruption.`
+    );
+    setNoticeMarkExpired(false);
+  };
+
+  const handleSendEndingNotice = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !noticeModal) return;
+    setBusy(true);
+    try {
+      await sendCollegeSubscriptionNotice({
+        college: noticeModal.college,
+        subscription: noticeModal.subscription,
+        title: noticeTitle,
+        message: noticeBody,
+        markExpired: noticeMarkExpired,
+        ownerUser: currentUser,
+      });
+      setBanner(`Subscription notice sent to ${noticeModal.college.name} College Admin (Inbox + Admin Dashboard updated).`);
+      setNoticeModal(null);
+      loadAll();
+    } catch (err: any) {
+      setBanner(`Failed to dispatch notice: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSharePlanSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser || !sharingPlan) return;
+    setBusy(true);
+    try {
+      const count = await shareSubscriptionPlanWithAdmins({
+        plan: sharingPlan,
+        targetCollegeId: shareCollegeId,
+        customMessage: shareMsg,
+        ownerUser: currentUser,
+      });
+      setBanner(`Shared plan "${sharingPlan.name}" (${sharingPlan.billingCycle}) with ${count} college admin(s).`);
+      setSharingPlan(null);
+      setShareMsg('');
+      loadAll();
+    } catch (err: any) {
+      setBanner(`Failed to share plan: ${err?.message || 'Unknown error'}`);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const filteredPayments = payments.filter((p) => {
@@ -372,41 +506,217 @@ export function OwnerPaymentDashboardPage() {
         )}
 
         {tab === 'SUBSCRIPTIONS' && (
-          <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
-            <h3 className="text-sm font-bold text-slate-900">College Subscription History</h3>
-            {subscriptions.length === 0 ? (
-              <p className="text-xs text-slate-500 py-6 text-center">No subscription activations recorded yet.</p>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {subscriptions.map((sub) => (
-                  <div key={sub.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-                    <div>
-                      <p className="font-bold text-slate-900">{sub.collegeName}</p>
-                      <p className="text-slate-500">
-                        {sub.planName} • ₹{sub.amountInr} • Activated {formatDateTimeIst(sub.activatedAt)} by {sub.activatedByEmail}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(sub.status)}`}>
-                        {sub.status}
-                      </span>
-                      {sub.status === 'COLLEGE_ACTIVE' && (
-                        <button
-                          onClick={async () => {
-                            await saveDocument(COLLECTIONS.SUBSCRIPTION_RECORDS, sub.id, { status: 'SUBSCRIPTION_EXPIRED' });
-                            await saveDocument(COLLECTIONS.COLLEGES, sub.collegeId, { active: false, subscriptionStatus: 'SUBSCRIPTION_EXPIRED' });
-                            loadAll();
-                          }}
-                          className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 bg-amber-50 text-[11px] font-bold"
-                        >
-                          Mark Expired
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
+          <div className="space-y-5">
+            {/* Assign / Share Annual Subscription to a College */}
+            <form
+              onSubmit={handleAssignSubscription}
+              className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                    <Share2 size={16} className="text-campus-700" /> Assign / Share Annual Subscription to College
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Share an Annual / Renewal subscription directly with a college so its College Admin immediately sees the plan, validity, and any ending message.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAssignForm((prev) => ({
+                      ...prev,
+                      planName: 'Institutional Annual Subscription',
+                      billingCycle: 'ANNUAL',
+                      validityDays: '365',
+                      noticeMessage:
+                        'Your Annual Institutional Subscription is active. Renewal reminder will trigger prior to expiry.',
+                    }))
+                  }
+                  className="px-3 py-1.5 rounded-lg bg-campus-50 text-campus-800 border border-campus-200 text-[11px] font-bold hover:bg-campus-100"
+                >
+                  Use Annual Subscription Preset
+                </button>
               </div>
-            )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Target College *</label>
+                  <select
+                    value={assignForm.collegeId}
+                    onChange={(e) => setAssignForm({ ...assignForm, collegeId: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                    required
+                  >
+                    {colleges.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} ({c.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Billing Cycle *</label>
+                  <select
+                    value={assignForm.billingCycle}
+                    onChange={(e) => {
+                      const cyc = e.target.value;
+                      const defDays =
+                        cyc === 'MONTHLY' ? '30' : cyc === 'QUARTERLY' ? '90' : cyc === 'HALF_YEARLY' || cyc === 'SEMESTER' ? '180' : '365';
+                      setAssignForm({ ...assignForm, billingCycle: cyc, validityDays: defDays });
+                    }}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="ANNUAL">Annual Subscription (1 Year)</option>
+                    <option value="HALF_YEARLY">Half-Yearly (6 Months)</option>
+                    <option value="QUARTERLY">Quarterly (3 Months)</option>
+                    <option value="SEMESTER">Per Semester (6 Months)</option>
+                    <option value="MONTHLY">Monthly (30 Days)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Plan Title *</label>
+                  <input
+                    type="text"
+                    value={assignForm.planName}
+                    onChange={(e) => setAssignForm({ ...assignForm, planName: e.target.value })}
+                    placeholder="Institutional Annual Subscription"
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Amount (INR) *</label>
+                  <input
+                    type="number"
+                    min={0}
+                    value={assignForm.amountInr}
+                    onChange={(e) => setAssignForm({ ...assignForm, amountInr: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                    required
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-bold text-slate-500 mb-1">Validity (Days)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={assignForm.validityDays}
+                    onChange={(e) => setAssignForm({ ...assignForm, validityDays: e.target.value })}
+                    className="w-full px-2.5 py-2 border border-slate-300 rounded-lg"
+                    required
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row gap-2.5 items-stretch sm:items-center">
+                <input
+                  type="text"
+                  value={assignForm.noticeMessage}
+                  onChange={(e) => setAssignForm({ ...assignForm, noticeMessage: e.target.value })}
+                  placeholder="Optional message for College Admin (e.g., Your Annual Subscription ends on ... please renew)"
+                  className="flex-1 px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                />
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <Send size={14} /> {busy ? 'Sharing...' : 'Share & Notify College Admin'}
+                </button>
+              </div>
+            </form>
+
+            {/* College Subscriptions Directory + Expiry Alert Action */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+              <h3 className="text-sm font-bold text-slate-900">College Subscription History &amp; Expiry Alerts</h3>
+              {subscriptions.length === 0 ? (
+                <p className="text-xs text-slate-500 py-4 text-center">
+                  No subscription records yet. Use the form above to share an Annual Subscription with any college.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100">
+                  {subscriptions.map((sub) => {
+                    const colObj = colleges.find((c) => c.id === sub.collegeId) || ({
+                      id: sub.collegeId,
+                      name: sub.collegeName,
+                      code: 'CAMPUS',
+                      address: '',
+                      contactEmail: '',
+                      contactPhone: '',
+                      active: true,
+                    } as College);
+                    const expiry =
+                      sub.expiresAt || computeExpiryMsForBillingCycle(sub.activatedAt, sub.billingCycle || 'ANNUAL');
+                    return (
+                      <div key={sub.id} className="py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="space-y-0.5">
+                          <p className="font-bold text-slate-900">
+                            {sub.collegeName} • <span className="text-campus-800">{sub.planName}</span> (
+                            {sub.billingCycle || 'ANNUAL'})
+                          </p>
+                          <p className="text-slate-500">
+                            ₹{sub.amountInr} • Activated {formatDateTimeIst(sub.activatedAt)} •{' '}
+                            <strong className="text-slate-700">Ends On: {formatDateTimeIst(expiry)}</strong>
+                          </p>
+                          {sub.notes && <p className="text-[11px] text-amber-800 font-medium">Notice: {sub.notes}</p>}
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold border ${paymentBadge(sub.status)}`}>
+                            {sub.status}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => openEndingNoticeModal(colObj, sub)}
+                            className="px-2.5 py-1 rounded-lg border border-indigo-200 text-indigo-800 bg-indigo-50 hover:bg-indigo-100 text-[11px] font-bold inline-flex items-center gap-1"
+                          >
+                            <Bell size={12} /> Send Subscription Ending Alert
+                          </button>
+                          {sub.status === 'COLLEGE_ACTIVE' && (
+                            <button
+                              onClick={async () => {
+                                await saveDocument(COLLECTIONS.SUBSCRIPTION_RECORDS, sub.id, {
+                                  status: 'SUBSCRIPTION_EXPIRED',
+                                });
+                                await saveDocument(COLLECTIONS.COLLEGES, sub.collegeId, {
+                                  active: false,
+                                  subscriptionStatus: 'SUBSCRIPTION_EXPIRED',
+                                });
+                                loadAll();
+                              }}
+                              className="px-2.5 py-1 rounded-lg border border-amber-300 text-amber-800 bg-amber-50 text-[11px] font-bold"
+                            >
+                              Mark Expired
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {/* Quick Alert button for Registered Colleges without a SubscriptionRecord row yet */}
+              {colleges.length > 0 && (
+                <div className="pt-3 border-t border-slate-100">
+                  <p className="text-[11px] font-bold text-slate-600 mb-2">
+                    Quick Action: Send Subscription / Expiry Message Directly to Any College Admin
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {colleges.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => openEndingNoticeModal(c)}
+                        className="px-3 py-1.5 rounded-lg bg-slate-50 hover:bg-amber-50 border border-slate-200 hover:border-amber-300 text-[11px] font-semibold text-slate-700"
+                      >
+                        Notify {c.name} ({c.code})
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -526,13 +836,17 @@ export function OwnerPaymentDashboardPage() {
                   required
                 />
                 <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="text"
-                    placeholder="Billing Cycle (Annual / Semester)"
+                  <select
                     value={planForm.billingCycle}
                     onChange={(e) => setPlanForm({ ...planForm, billingCycle: e.target.value })}
-                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
-                  />
+                    className="px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+                  >
+                    <option value="ANNUAL">Annual Subscription (1 Year)</option>
+                    <option value="HALF_YEARLY">Half-Yearly (6 Months)</option>
+                    <option value="QUARTERLY">Quarterly (3 Months)</option>
+                    <option value="SEMESTER">Per Semester</option>
+                    <option value="MONTHLY">Monthly (1 Month)</option>
+                  </select>
                   <input
                     type="number"
                     min={1}
@@ -562,24 +876,41 @@ export function OwnerPaymentDashboardPage() {
                   </p>
                 ) : (
                   plans.map((pl) => (
-                    <div key={pl.id} className="py-2.5 flex items-center justify-between text-xs">
+                    <div key={pl.id} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                       <div>
                         <p className="font-bold text-slate-900">
                           {pl.name} — ₹{pl.amountInr} / {pl.billingCycle}
                         </p>
                         {pl.description && <p className="text-[11px] text-slate-500">{pl.description}</p>}
                       </div>
-                      <button
-                        onClick={async () => {
-                          await saveDocument(COLLECTIONS.SUBSCRIPTION_PLANS, pl.id, { active: !pl.active });
-                          loadAll();
-                        }}
-                        className={`px-2.5 py-1 rounded text-[10px] font-bold ${
-                          pl.active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
-                        }`}
-                      >
-                        {pl.active ? 'ACTIVE' : 'DISABLED'}
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSharingPlan(pl);
+                            setShareCollegeId('ALL_COLLEGES');
+                            setShareMsg(
+                              `Official Owner shared the ${pl.name} (${pl.billingCycle || 'ANNUAL'} • ₹${
+                                pl.amountInr
+                              }). Renew or view details in your College Admin Dashboard.`
+                            );
+                          }}
+                          className="px-2.5 py-1 rounded bg-campus-50 text-campus-800 border border-campus-200 text-[10px] font-bold inline-flex items-center gap-1"
+                        >
+                          <Share2 size={11} /> Share to Admin
+                        </button>
+                        <button
+                          onClick={async () => {
+                            await saveDocument(COLLECTIONS.SUBSCRIPTION_PLANS, pl.id, { active: !pl.active });
+                            loadAll();
+                          }}
+                          className={`px-2.5 py-1 rounded text-[10px] font-bold ${
+                            pl.active ? 'bg-emerald-50 text-emerald-700' : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {pl.active ? 'ACTIVE' : 'DISABLED'}
+                        </button>
+                      </div>
                     </div>
                   ))
                 )}
@@ -677,6 +1008,111 @@ export function OwnerPaymentDashboardPage() {
               </button>
               <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-red-600 text-white text-xs font-bold">
                 {busy ? 'Rejecting...' : 'Confirm Reject'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Share Subscription Plan Modal */}
+      {sharingPlan && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form onSubmit={handleSharePlanSubmit} className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-200 p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">Share Subscription Plan to College Admin(s)</h3>
+                <p className="text-xs text-slate-500">
+                  {sharingPlan.name} ({sharingPlan.billingCycle} • ₹{sharingPlan.amountInr})
+                </p>
+              </div>
+              <button type="button" onClick={() => setSharingPlan(null)} className="p-1 text-slate-400">
+                <X size={16} />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Recipient College Admin(s)</label>
+              <select
+                value={shareCollegeId}
+                onChange={(e) => setShareCollegeId(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+              >
+                <option value="ALL_COLLEGES">All Active Registered Colleges</option>
+                {colleges.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Message for College Admin</label>
+              <textarea
+                rows={3}
+                value={shareMsg}
+                onChange={(e) => setShareMsg(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                required
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setSharingPlan(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold">
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-campus-700 text-white text-xs font-bold">
+                {busy ? 'Sharing...' : 'Share & Notify College Admin'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Send "Subscription is Ending" / Renewal Notice Modal */}
+      {noticeModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4">
+          <form onSubmit={handleSendEndingNotice} className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-amber-200 p-6 space-y-4">
+            <div className="flex items-start justify-between">
+              <div>
+                <h3 className="text-base font-extrabold text-slate-900">Send Subscription / Ending Notice</h3>
+                <p className="text-xs text-slate-500">Target: {noticeModal.college.name} (College Admin)</p>
+              </div>
+              <button type="button" onClick={() => setNoticeModal(null)} className="p-1 text-slate-400">
+                <X size={16} />
+              </button>
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Alert Title *</label>
+              <input
+                type="text"
+                value={noticeTitle}
+                onChange={(e) => setNoticeTitle(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                required
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-bold text-slate-600 mb-1">Subscription Ending Message *</label>
+              <textarea
+                rows={4}
+                value={noticeBody}
+                onChange={(e) => setNoticeBody(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-300 rounded-lg"
+                required
+              />
+            </div>
+            <label className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+              <input
+                type="checkbox"
+                checked={noticeMarkExpired}
+                onChange={(e) => setNoticeMarkExpired(e.target.checked)}
+              />
+              Also mark college subscription status as Expired right now
+            </label>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setNoticeModal(null)} className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-semibold">
+                Cancel
+              </button>
+              <button type="submit" disabled={busy} className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold">
+                {busy ? 'Sending...' : 'Send to College Admin'}
               </button>
             </div>
           </form>

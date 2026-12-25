@@ -64,6 +64,14 @@ export interface College {
     | string;
   subscriptionPlanId?: string;
   subscriptionPlanName?: string;
+  billingCycle?: string;
+  subscriptionExpiresAt?: number;
+  subscriptionNoticeTitle?: string;
+  subscriptionNoticeMessage?: string;
+  subscriptionNoticeType?: string;
+  subscriptionNoticeAt?: number;
+  activatedAt?: number;
+  activatedByEmail?: string;
   adminUid?: string;
   adminName?: string;
   adminEmail?: string;
@@ -696,10 +704,13 @@ export interface SubscriptionRecord {
   paymentId: string;
   planId?: string;
   planName: string;
+  billingCycle?: string;
   amountInr: number;
   status: 'COLLEGE_ACTIVE' | 'SUBSCRIPTION_EXPIRED' | 'PENDING';
   activatedAt: number;
   expiresAt?: number;
+  notes?: string;
+  lastNotifiedAt?: number;
   activatedByUid: string;
   activatedByEmail: string;
 }

@@ -216,6 +216,24 @@ export async function publishOwnerAnnouncement(input: PublishAnnouncementInput):
       createdAt: now,
     };
     batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), notifDoc);
+
+    // Mirror subscription / renewal notices directly onto the college document so College Admin Dashboard shows it
+    const isSubscriptionBroadcast =
+      String(input.category || '').toUpperCase().includes('SUBSCRIPTION') ||
+      cleanTitle.toLowerCase().includes('subscription') ||
+      cleanTitle.toLowerCase().includes('renewal');
+    if (isSubscriptionBroadcast && targetRoles.includes('COLLEGE_ADMIN')) {
+      batch.set(
+        doc(db, COLLECTIONS.COLLEGES, col.id),
+        {
+          subscriptionNoticeTitle: cleanTitle,
+          subscriptionNoticeMessage: cleanMsg,
+          subscriptionNoticeType: input.category || 'SUBSCRIPTION_EXPIRING',
+          subscriptionNoticeAt: now,
+        },
+        { merge: true }
+      );
+    }
   }
 
   // Also store a global fallback notification when All Colleges is selected
@@ -768,11 +786,26 @@ export async function saveSubscriptionPlan(plan: SubscriptionPlan, ownerUser: Us
   });
 }
 
+export function computeExpiryMsForBillingCycle(activatedAt: number, billingCycle?: string): number {
+  const c = (billingCycle || 'ANNUAL').trim().toUpperCase();
+  const dayMs = 24 * 60 * 60 * 1000;
+  if (c.includes('MONTH') && !c.includes('6') && !c.includes('HALF')) return activatedAt + 30 * dayMs;
+  if (c.includes('QUARTER') || c.includes('3')) return activatedAt + 90 * dayMs;
+  if (c.includes('HALF') || c.includes('SEMESTER') || c.includes('6')) return activatedAt + 180 * dayMs;
+  return activatedAt + 365 * dayMs;
+}
+
 export async function verifyAndActivateCollegePayment(
   payment: CollegePayment,
   ownerUser: User
 ): Promise<void> {
   const now = Date.now();
+  const inferredCycle = (payment.planName || '').toLowerCase().includes('month')
+    ? 'MONTHLY'
+    : (payment.planName || '').toLowerCase().includes('semester')
+    ? 'SEMESTER'
+    : 'ANNUAL';
+  const expiresAt = computeExpiryMsForBillingCycle(now, inferredCycle);
   const batch = writeBatch(db);
 
   // 1. Mark Payment Verified
@@ -809,7 +842,9 @@ export async function verifyAndActivateCollegePayment(
       active: true,
       subscriptionStatus: 'COLLEGE_ACTIVE',
       subscriptionPlanId: payment.planId || '',
-      subscriptionPlanName: payment.planName || 'College Subscription',
+      subscriptionPlanName: payment.planName || 'Annual Institutional Subscription',
+      billingCycle: inferredCycle,
+      subscriptionExpiresAt: expiresAt,
       activatedAt: now,
       activatedByEmail: ownerUser.email,
     },
@@ -823,11 +858,13 @@ export async function verifyAndActivateCollegePayment(
     collegeId: payment.collegeId,
     collegeName: payment.collegeName,
     paymentId: payment.id,
-    planId: payment.planId,
-    planName: payment.planName || 'Institutional Access',
+    planId: payment.planId || '',
+    planName: payment.planName || 'Annual Institutional Access',
+    billingCycle: inferredCycle,
     amountInr: payment.amountInr,
     status: 'COLLEGE_ACTIVE',
     activatedAt: now,
+    expiresAt,
     activatedByUid: ownerUser.uid,
     activatedByEmail: ownerUser.email,
   };
@@ -980,6 +1017,244 @@ export async function rejectCollegePayment(
     targetLabel: payment.collegeName,
     details: `Rejected payment INR ${payment.amountInr}. Reason: ${cleanReason}`,
   });
+}
+
+export async function assignOrShareSubscriptionToCollege(params: {
+  college: College;
+  planId?: string;
+  planName: string;
+  billingCycle: string;
+  amountInr: number;
+  expiresAt?: number;
+  noticeTitle?: string;
+  noticeMessage?: string;
+  ownerUser: User;
+}): Promise<SubscriptionRecord> {
+  const now = Date.now();
+  const cycle = (params.billingCycle || 'ANNUAL').trim().toUpperCase();
+  const expiresAt = params.expiresAt && params.expiresAt > 0 ? params.expiresAt : computeExpiryMsForBillingCycle(now, cycle);
+  const subId = `SUB_${params.college.id}_${now}`;
+  const cleanTitle =
+    (params.noticeTitle || '').trim() || `Annual / Institutional Subscription Shared: ${params.planName}`;
+  const cleanMsg =
+    (params.noticeMessage || '').trim() ||
+    `${params.planName} (${cycle}, ₹${params.amountInr}) has been shared/activated for ${
+      params.college.name
+    }. Valid until ${formatDateTimeIst(expiresAt)}.`;
+
+  const subRecord: SubscriptionRecord = {
+    id: subId,
+    collegeId: params.college.id,
+    collegeName: params.college.name,
+    paymentId: `OWNER_SHARED_${now}`,
+    planId: params.planId || '',
+    planName: params.planName,
+    billingCycle: cycle,
+    amountInr: Number(params.amountInr || 0),
+    status: expiresAt < now ? 'SUBSCRIPTION_EXPIRED' : 'COLLEGE_ACTIVE',
+    activatedAt: now,
+    expiresAt,
+    notes: cleanMsg,
+    lastNotifiedAt: now,
+    activatedByUid: params.ownerUser.uid,
+    activatedByEmail: params.ownerUser.email,
+  };
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, COLLECTIONS.SUBSCRIPTION_RECORDS, subId), subRecord);
+  batch.set(
+    doc(db, COLLECTIONS.COLLEGES, params.college.id),
+    {
+      active: expiresAt >= now,
+      subscriptionStatus: expiresAt < now ? 'SUBSCRIPTION_EXPIRED' : 'COLLEGE_ACTIVE',
+      subscriptionPlanId: params.planId || '',
+      subscriptionPlanName: params.planName,
+      billingCycle: cycle,
+      subscriptionExpiresAt: expiresAt,
+      subscriptionNoticeTitle: cleanTitle,
+      subscriptionNoticeMessage: cleanMsg,
+      subscriptionNoticeType: expiresAt < now ? 'SUBSCRIPTION_ENDING' : 'SUBSCRIPTION_SHARED',
+      subscriptionNoticeAt: now,
+      activatedAt: now,
+      activatedByEmail: params.ownerUser.email,
+    },
+    { merge: true }
+  );
+
+  const notifId = `NOTIF_SUB_SHARE_${params.college.id}_${now}`;
+  batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: params.college.id,
+    targetCollegeIds: [params.college.id],
+    title: cleanTitle,
+    message: cleanMsg,
+    type: 'IMPORTANT',
+    category: 'IMPORTANT',
+    recipientRole: 'COLLEGE_ADMIN',
+    targetRoles: ['COLLEGE_ADMIN'],
+    targetType: 'SUBSCRIPTION',
+    targetId: subId,
+    targetRoute: '/admin',
+    senderRole: 'OFFICIAL_OWNER',
+    senderName: params.ownerUser.name || 'Official Owner',
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  await batch.commit();
+
+  await logOwnerAudit({
+    action: 'SHARE_COLLEGE_SUBSCRIPTION',
+    actorUid: params.ownerUser.uid,
+    actorEmail: params.ownerUser.email,
+    targetType: COLLECTIONS.SUBSCRIPTION_RECORDS,
+    targetId: subId,
+    targetLabel: params.college.name,
+    details: `Shared ${params.planName} (${cycle}, ₹${params.amountInr}) to ${params.college.name}. Expires: ${formatDateTimeIst(expiresAt)}`,
+  });
+
+  return subRecord;
+}
+
+export async function sendCollegeSubscriptionNotice(params: {
+  college: College;
+  subscription?: SubscriptionRecord;
+  title: string;
+  message: string;
+  markExpired?: boolean;
+  expiresAt?: number;
+  ownerUser: User;
+}): Promise<void> {
+  const now = Date.now();
+  const cleanTitle = params.title.trim() || 'Annual Subscription Ending Soon — Action Required';
+  const cleanMsg = params.message.trim();
+  if (!cleanMsg) throw new Error('Subscription alert message is required.');
+
+  const batch = writeBatch(db);
+  const colUpdates: Record<string, any> = {
+    subscriptionNoticeTitle: cleanTitle,
+    subscriptionNoticeMessage: cleanMsg,
+    subscriptionNoticeType: params.markExpired ? 'SUBSCRIPTION_EXPIRED' : 'SUBSCRIPTION_ENDING',
+    subscriptionNoticeAt: now,
+  };
+  if (params.expiresAt && params.expiresAt > 0) {
+    colUpdates.subscriptionExpiresAt = params.expiresAt;
+  }
+  if (params.markExpired) {
+    colUpdates.active = false;
+    colUpdates.subscriptionStatus = 'SUBSCRIPTION_EXPIRED';
+  }
+  batch.set(doc(db, COLLECTIONS.COLLEGES, params.college.id), colUpdates, { merge: true });
+
+  if (params.subscription?.id) {
+    const subUpdates: Record<string, any> = {
+      notes: cleanMsg,
+      lastNotifiedAt: now,
+    };
+    if (params.expiresAt && params.expiresAt > 0) subUpdates.expiresAt = params.expiresAt;
+    if (params.markExpired) subUpdates.status = 'SUBSCRIPTION_EXPIRED';
+    batch.set(doc(db, COLLECTIONS.SUBSCRIPTION_RECORDS, params.subscription.id), subUpdates, { merge: true });
+  }
+
+  const notifId = `NOTIF_SUB_END_${params.college.id}_${now}`;
+  batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+    id: notifId,
+    collegeId: params.college.id,
+    targetCollegeIds: [params.college.id],
+    title: cleanTitle,
+    message: cleanMsg,
+    type: 'URGENT',
+    category: 'URGENT',
+    recipientRole: 'COLLEGE_ADMIN',
+    targetRoles: ['COLLEGE_ADMIN'],
+    targetType: 'SUBSCRIPTION',
+    targetId: params.subscription?.id || params.college.id,
+    targetRoute: '/admin',
+    senderRole: 'OFFICIAL_OWNER',
+    senderName: params.ownerUser.name || 'Official Owner',
+    timestamp: String(now),
+    createdAt: now,
+  });
+
+  await batch.commit();
+
+  await logOwnerAudit({
+    action: 'SEND_SUBSCRIPTION_EXPIRY_NOTICE',
+    actorUid: params.ownerUser.uid,
+    actorEmail: params.ownerUser.email,
+    targetType: COLLECTIONS.COLLEGES,
+    targetId: params.college.id,
+    targetLabel: params.college.name,
+    details: `${cleanTitle}: ${cleanMsg}`,
+  });
+}
+
+export async function shareSubscriptionPlanWithAdmins(params: {
+  plan: SubscriptionPlan;
+  targetCollegeId?: string; // empty or 'ALL_COLLEGES' = all colleges
+  customMessage?: string;
+  ownerUser: User;
+}): Promise<number> {
+  const now = Date.now();
+  const cols = (await fetchAllCollection<College>(COLLECTIONS.COLLEGES)).filter((c: any) => c?.deleted !== true);
+  const targets =
+    params.targetCollegeId && params.targetCollegeId !== 'ALL_COLLEGES'
+      ? cols.filter((c) => c.id === params.targetCollegeId)
+      : cols.filter((c) => c.active !== false);
+
+  const cycleLabel = params.plan.billingCycle || 'ANNUAL';
+  const title = `Subscription Plan Shared: ${params.plan.name} (${cycleLabel})`;
+  const message =
+    (params.customMessage || '').trim() ||
+    `Official Owner shared the ${params.plan.name} plan (${cycleLabel} • ₹${params.plan.amountInr}). ${
+      params.plan.description || 'Please review your institutional subscription and renewal status.'
+    }`;
+
+  const batch = writeBatch(db);
+  for (const col of targets) {
+    const notifId = `NOTIF_PLAN_${params.plan.id}_${col.id}_${now}`;
+    batch.set(doc(db, COLLECTIONS.NOTIFICATIONS, notifId), {
+      id: notifId,
+      collegeId: col.id,
+      targetCollegeIds: [col.id],
+      title,
+      message,
+      type: 'IMPORTANT',
+      category: 'IMPORTANT',
+      recipientRole: 'COLLEGE_ADMIN',
+      targetRoles: ['COLLEGE_ADMIN'],
+      targetType: 'SUBSCRIPTION',
+      targetId: params.plan.id,
+      targetRoute: '/admin',
+      senderRole: 'OFFICIAL_OWNER',
+      senderName: params.ownerUser.name || 'Official Owner',
+      timestamp: String(now),
+      createdAt: now,
+    });
+    batch.set(
+      doc(db, COLLECTIONS.COLLEGES, col.id),
+      {
+        subscriptionNoticeTitle: title,
+        subscriptionNoticeMessage: message,
+        subscriptionNoticeType: 'SUBSCRIPTION_SHARED',
+        subscriptionNoticeAt: now,
+      },
+      { merge: true }
+    );
+  }
+  await batch.commit();
+
+  await logOwnerAudit({
+    action: 'SHARE_SUBSCRIPTION_PLAN',
+    actorUid: params.ownerUser.uid,
+    actorEmail: params.ownerUser.email,
+    targetType: COLLECTIONS.SUBSCRIPTION_PLANS,
+    targetId: params.plan.id,
+    targetLabel: params.plan.name,
+    details: `Shared ${params.plan.name} (${cycleLabel}, ₹${params.plan.amountInr}) with ${targets.length} college admin(s).`,
+  });
+
+  return targets.length;
 }
 
 export async function getLatestCollegeRegistrationForEmail(

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   BarChart3,
   Bell,
   BookOpen,
@@ -10,6 +11,7 @@ import {
   ClipboardCheck,
   ClipboardList,
   Cpu,
+  CreditCard,
   FileSpreadsheet,
   GraduationCap,
   Layers,
@@ -18,9 +20,12 @@ import {
   UserCheck,
   Users,
 } from 'lucide-react';
-import { COLLECTIONS } from '../../config/firebase';
+import { doc, getDoc } from 'firebase/firestore';
+import { COLLECTIONS, db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { fetchCollection } from '../../services/firestoreService';
+import { fetchSubscriptionPlans, formatDateTimeIst } from '../../services/platformService';
+import { College, SubscriptionPlan, SubscriptionRecord } from '../../types/models';
 import { DashboardLayout } from '../../components/Layout';
 import { formatCollegeName } from '../../utils/collegeIdentity';
 
@@ -40,10 +45,13 @@ export function AdminDashboardPage() {
     timetables: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [collegeMeta, setCollegeMeta] = useState<College | null>(null);
+  const [latestSub, setLatestSub] = useState<SubscriptionRecord | null>(null);
+  const [sharedPlans, setSharedPlans] = useState<SubscriptionPlan[]>([]);
 
   useEffect(() => {
     setLoading(true);
-    Promise.all([
+    Promise.allSettled([
       fetchCollection(COLLECTIONS.DEPARTMENTS, collegeId),
       fetchCollection(COLLECTIONS.FACULTY, collegeId),
       fetchCollection(COLLECTIONS.STUDENTS, collegeId),
@@ -52,18 +60,36 @@ export function AdminDashboardPage() {
       fetchCollection(COLLECTIONS.LABORATORIES, collegeId),
       fetchCollection(COLLECTIONS.CLASS_ASSIGNMENTS, collegeId),
       fetchCollection(COLLECTIONS.TIMETABLES, collegeId),
+      getDoc(doc(db, COLLECTIONS.COLLEGES, collegeId)),
+      fetchCollection<SubscriptionRecord>(COLLECTIONS.SUBSCRIPTION_RECORDS, collegeId),
+      fetchSubscriptionPlans(),
     ])
-      .then(([deps, fac, stu, sub, cr, lab, ca, tt]) => {
+      .then((results) => {
+        const pick = <T,>(i: number, fb: T): T =>
+          results[i]?.status === 'fulfilled' ? (results[i] as PromiseFulfilledResult<T>).value : fb;
         setCounts({
-          departments: deps.length,
-          faculty: fac.length,
-          students: stu.length,
-          subjects: sub.length,
-          classrooms: cr.length,
-          laboratories: lab.length,
-          assignments: ca.length,
-          timetables: tt.length,
+          departments: pick<any[]>(0, []).length,
+          faculty: pick<any[]>(1, []).length,
+          students: pick<any[]>(2, []).length,
+          subjects: pick<any[]>(3, []).length,
+          classrooms: pick<any[]>(4, []).length,
+          laboratories: pick<any[]>(5, []).length,
+          assignments: pick<any[]>(6, []).length,
+          timetables: pick<any[]>(7, []).length,
         });
+
+        const colSnap = results[8]?.status === 'fulfilled' ? (results[8] as PromiseFulfilledResult<any>).value : null;
+        if (colSnap?.exists && colSnap.exists()) {
+          setCollegeMeta({ id: colSnap.id, ...(colSnap.data() as any) });
+        }
+
+        const subs = pick<SubscriptionRecord[]>(9, []).sort(
+          (a, b) => Number(b.activatedAt || 0) - Number(a.activatedAt || 0)
+        );
+        setLatestSub(subs[0] || null);
+
+        const pls = pick<SubscriptionPlan[]>(10, []).filter((p) => p.active !== false);
+        setSharedPlans(pls);
       })
       .finally(() => setLoading(false));
   }, [collegeId]);
@@ -118,6 +144,110 @@ export function AdminDashboardPage() {
             Launch AI Timetable Generator
           </button>
         </div>
+
+        {/* Institutional Subscription & Owner Renewal Alerts */}
+        {(() => {
+          const planName =
+            latestSub?.planName ||
+            collegeMeta?.subscriptionPlanName ||
+            (sharedPlans[0] ? `${sharedPlans[0].name} (${sharedPlans[0].billingCycle || 'ANNUAL'})` : 'Institutional Annual Subscription');
+          const billingCycle = latestSub?.billingCycle || collegeMeta?.billingCycle || 'ANNUAL';
+          const status = latestSub?.status || collegeMeta?.subscriptionStatus || 'COLLEGE_ACTIVE';
+          const expiresAt = Number(latestSub?.expiresAt || collegeMeta?.subscriptionExpiresAt || 0);
+          const daysLeft = expiresAt > 0 ? Math.ceil((expiresAt - Date.now()) / (24 * 60 * 60 * 1000)) : null;
+          const noticeTitle = collegeMeta?.subscriptionNoticeTitle || '';
+          const noticeMessage = collegeMeta?.subscriptionNoticeMessage || latestSub?.notes || '';
+          const isEndingSoon =
+            status === 'SUBSCRIPTION_EXPIRED' ||
+            collegeMeta?.subscriptionNoticeType === 'SUBSCRIPTION_ENDING' ||
+            (daysLeft !== null && daysLeft <= 30);
+
+          return (
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 rounded-xl bg-indigo-50 text-indigo-700">
+                    <CreditCard size={18} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-slate-900">
+                      Institutional Subscription &amp; Plan Status
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                      <strong>{planName}</strong> • Cycle: <span className="font-bold">{billingCycle}</span>
+                      {latestSub?.amountInr ? ` • ₹${latestSub.amountInr}` : ''}
+                      {expiresAt > 0 ? ` • Ends On: ${formatDateTimeIst(expiresAt)}` : ''}
+                      {daysLeft !== null ? ` (${daysLeft > 0 ? `${daysLeft} days left` : 'Expired'})` : ''}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span
+                    className={`px-3 py-1 rounded-full text-[11px] font-bold border ${
+                      status === 'SUBSCRIPTION_EXPIRED'
+                        ? 'bg-red-50 text-red-700 border-red-200'
+                        : isEndingSoon
+                        ? 'bg-amber-50 text-amber-800 border-amber-200'
+                        : 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                    }`}
+                  >
+                    {status}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => navigate('/notifications')}
+                    className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs font-bold text-campus-700 hover:bg-slate-50"
+                  >
+                    Inbox Alerts
+                  </button>
+                </div>
+              </div>
+
+              {(noticeMessage || isEndingSoon) && (
+                <div
+                  className={`p-3.5 rounded-xl border text-xs flex items-start gap-2.5 ${
+                    status === 'SUBSCRIPTION_EXPIRED' || collegeMeta?.subscriptionNoticeType === 'SUBSCRIPTION_ENDING'
+                      ? 'bg-amber-50 border-amber-300 text-amber-950'
+                      : 'bg-blue-50 border-blue-200 text-blue-950'
+                  }`}
+                >
+                  <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-700" />
+                  <div className="space-y-0.5">
+                    <p className="font-extrabold">
+                      {noticeTitle || (isEndingSoon ? 'Subscription Ending Soon — Renewal Recommended' : 'Subscription Notice from Official Owner')}
+                    </p>
+                    <p className="leading-relaxed">
+                      {noticeMessage ||
+                        `Your college subscription ends on ${formatDateTimeIst(expiresAt)}. Please renew to maintain uninterrupted access.`}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {sharedPlans.length > 0 && (
+                <div className="pt-2 border-t border-slate-100">
+                  <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-2">
+                    Shared Subscription Plans from Official Owner ({sharedPlans.length})
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {sharedPlans.map((pl) => (
+                      <div key={pl.id} className="p-3 rounded-xl border border-slate-200 bg-slate-50 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-bold text-slate-900">{pl.name}</span>
+                          <span className="px-2 py-0.5 rounded bg-campus-100 text-campus-800 text-[10px] font-bold">
+                            {pl.billingCycle || 'ANNUAL'}
+                          </span>
+                        </div>
+                        <p className="text-sm font-extrabold text-emerald-700 mt-1">₹{pl.amountInr}</p>
+                        {pl.description && <p className="text-[11px] text-slate-500 mt-0.5">{pl.description}</p>}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* 8 Live Metric Counters */}
         <div>
