@@ -1201,11 +1201,17 @@ service cloud.firestore {
     // ===============================================================
 
     match /assignments/{assignmentId} {
-      allow read: if isOfficialOwner() || (
+      allow get: if isOfficialOwner() || (
         isAuthenticated() &&
         ('collegeId' in resource.data) &&
         isSameCollege(resource.data.collegeId) &&
         (isCollegeAdmin() || isTeacher() || isEligibleStudentForAssessment(resource.data))
+      );
+      allow list: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || isTeacher() || isStudent())
       );
       allow create: if (isOfficialOwner() || (
         isAuthenticated() &&
@@ -1230,11 +1236,17 @@ service cloud.firestore {
     }
 
     match /quizzes/{quizId} {
-      allow read: if isOfficialOwner() || (
+      allow get: if isOfficialOwner() || (
         isAuthenticated() &&
         ('collegeId' in resource.data) &&
         isSameCollege(resource.data.collegeId) &&
         (isCollegeAdmin() || isTeacher() || isEligibleStudentForAssessment(resource.data))
+      );
+      allow list: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (isCollegeAdmin() || isTeacher() || isStudent())
       );
       allow create: if (isOfficialOwner() || (
         isAuthenticated() &&

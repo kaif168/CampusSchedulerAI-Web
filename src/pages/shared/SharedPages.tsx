@@ -23,7 +23,7 @@ import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { ThemeMode, useTheme } from '../../context/ThemeContext';
 import { answerChatbotQuery } from '../../engine/academicEngines';
-import { fetchCollection, saveDocument } from '../../services/firestoreService';
+import { fetchCollection, fetchCollectionWhere, saveDocument } from '../../services/firestoreService';
 import {
   fetchUserNotifications,
   formatDateTimeIst,
@@ -180,7 +180,9 @@ export function NotificationsPage() {
     try {
       const [nList, remList] = await Promise.all([
         fetchUserNotifications(currentUser),
-        fetchCollection<ReminderItem>(COLLECTIONS.REMINDERS),
+        fetchCollectionWhere<ReminderItem>(COLLECTIONS.REMINDERS, 'userUid', currentUser.uid).catch(
+          () => [] as ReminderItem[]
+        ),
       ]);
       setNotifs(nList);
       setReminders(remList.filter((x) => x.userUid === currentUser.uid));
@@ -206,7 +208,7 @@ export function NotificationsPage() {
         setLoading(false);
       }
     );
-    fetchCollection<ReminderItem>(COLLECTIONS.REMINDERS)
+    fetchCollectionWhere<ReminderItem>(COLLECTIONS.REMINDERS, 'userUid', currentUser.uid)
       .then((remList) => setReminders(remList.filter((x) => x.userUid === currentUser.uid)))
       .catch(() => {});
     return () => unsub();
