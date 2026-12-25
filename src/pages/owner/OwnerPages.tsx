@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Activity,
+  AlertCircle,
   BarChart3,
   Building2,
   CheckCircle2,
@@ -10,6 +11,7 @@ import {
   KeyRound,
   Plus,
   Radio,
+  RefreshCw,
   Search,
   Send,
   ShieldCheck,
@@ -63,81 +65,157 @@ export function OwnerDashboardPage() {
     owners: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+
+  const loadOverview = async () => {
+    setLoading(true);
+    setLoadError('');
+    const safeStr = (v: unknown) => (v == null ? '' : String(v).trim());
+
+    try {
+      const results = await Promise.allSettled([
+        fetchAllCollection<College>(COLLECTIONS.COLLEGES),
+        fetchAllCollection<User>(COLLECTIONS.USERS),
+        fetchAllCollection<Faculty>(COLLECTIONS.FACULTY),
+        fetchAllCollection<Student>(COLLECTIONS.STUDENTS),
+        fetchAllCollection<Timetable>(COLLECTIONS.TIMETABLES),
+        fetchAllCollection<any>(COLLECTIONS.OFFICIAL_OWNERS),
+        fetchAllCollection<CollegeRegistration>(COLLECTIONS.COLLEGE_REGISTRATIONS),
+        fetchAllCollection<CollegePayment>(COLLECTIONS.COLLEGE_PAYMENTS),
+      ]);
+
+      const labels = [
+        COLLECTIONS.COLLEGES,
+        COLLECTIONS.USERS,
+        COLLECTIONS.FACULTY,
+        COLLECTIONS.STUDENTS,
+        COLLECTIONS.TIMETABLES,
+        COLLECTIONS.OFFICIAL_OWNERS,
+        COLLECTIONS.COLLEGE_REGISTRATIONS,
+        COLLECTIONS.COLLEGE_PAYMENTS,
+      ];
+      const failed: string[] = [];
+      results.forEach((r, idx) => {
+        if (r.status === 'rejected') {
+          failed.push(`${labels[idx]} (${r.reason?.message || 'load error'})`);
+        }
+      });
+      if (failed.length > 0) {
+        setLoadError(`Partial telemetry error on: ${failed.join(', ')}`);
+      }
+
+      const pick = <T,>(idx: number): T[] =>
+        results[idx]?.status === 'fulfilled' ? ((results[idx] as PromiseFulfilledResult<T[]>).value || []) : [];
+
+      const cols = pick<College>(0).filter((c: any) => c?.deleted !== true);
+      const users = pick<User>(1);
+      const faculty = pick<Faculty>(2);
+      const students = pick<Student>(3);
+      const tts = pick<Timetable>(4);
+      const owners = pick<any>(5);
+      const regs = pick<CollegeRegistration>(6);
+      const payments = pick<CollegePayment>(7);
+
+      const adminsList = users.filter((u) => {
+        const r = safeStr(u?.role).toUpperCase();
+        return r === 'COLLEGE_ADMIN' || r === 'ADMIN' || r === 'HOD';
+      });
+
+      // Deduplicate teachers & students across master collections + users collection
+      const teacherKeys = new Set<string>();
+      faculty.forEach((f, idx) => {
+        const k = safeStr(f?.email).toLowerCase() || safeStr(f?.id) || safeStr(f?.uid) || `F_${idx}`;
+        teacherKeys.add(k);
+      });
+      users
+        .filter((u) => ['TEACHER', 'FACULTY'].includes(safeStr(u?.role).toUpperCase()))
+        .forEach((u, idx) => {
+          const k = safeStr(u?.email).toLowerCase() || safeStr(u?.uid) || safeStr((u as any)?.id) || `UT_${idx}`;
+          teacherKeys.add(k);
+        });
+
+      const studentKeys = new Set<string>();
+      students.forEach((s, idx) => {
+        const k =
+          safeStr(s?.email).toLowerCase() ||
+          safeStr(s?.usn).toLowerCase() ||
+          safeStr(s?.id) ||
+          safeStr(s?.uid) ||
+          `S_${idx}`;
+        studentKeys.add(k);
+      });
+      users
+        .filter((u) => safeStr(u?.role).toUpperCase() === 'STUDENT')
+        .forEach((u, idx) => {
+          const k = safeStr(u?.email).toLowerCase() || safeStr(u?.uid) || safeStr((u as any)?.id) || `US_${idx}`;
+          studentKeys.add(k);
+        });
+
+      // Active vs Deactivated across users + master faculty/students (deduplicated per email/identity)
+      const activeKeys = new Set<string>();
+      const deactivatedKeys = new Set<string>();
+      const trackRecord = (rec: any, key: string) => {
+        if (!key) return;
+        const st = safeStr(rec?.accountStatus || rec?.status).toUpperCase();
+        if (rec?.active === false || st === 'DEACTIVATED' || st === 'ARCHIVED' || rec?.deleted === true) {
+          deactivatedKeys.add(key);
+          activeKeys.delete(key);
+        } else if (!deactivatedKeys.has(key)) {
+          activeKeys.add(key);
+        }
+      };
+      faculty.forEach((f, idx) =>
+        trackRecord(f, safeStr(f?.email).toLowerCase() || safeStr(f?.uid) || safeStr(f?.id) || `F_${idx}`)
+      );
+      students.forEach((s, idx) =>
+        trackRecord(s, safeStr(s?.email).toLowerCase() || safeStr(s?.usn).toLowerCase() || safeStr(s?.id) || `S_${idx}`)
+      );
+      users.forEach((u, idx) =>
+        trackRecord(u, safeStr(u?.email).toLowerCase() || safeStr(u?.uid) || safeStr((u as any)?.id) || `U_${idx}`)
+      );
+
+      const pendingRegs = regs.filter((r) => {
+        const ps = safeStr(r?.paymentStatus).toUpperCase();
+        return ps === 'PAYMENT_PENDING' || ps === 'SUBMITTED_FOR_VERIFICATION';
+      }).length;
+      const pendingPays = payments.filter((p) => {
+        const ps = safeStr(p?.paymentStatus).toUpperCase();
+        return ps === 'PAYMENT_PENDING' || ps === 'SUBMITTED_FOR_VERIFICATION';
+      }).length;
+      const activeSubs = cols.filter((c) => {
+        const sub = safeStr(c?.subscriptionStatus).toUpperCase();
+        return (
+          c?.active !== false &&
+          sub !== 'SUBSCRIPTION_EXPIRED' &&
+          sub !== 'REJECTED' &&
+          sub !== 'PAYMENT_PENDING' &&
+          sub !== 'SUBMITTED_FOR_VERIFICATION' &&
+          sub !== 'SUSPENDED'
+        );
+      }).length;
+
+      setStats({
+        colleges: cols.length,
+        admins: adminsList.length,
+        teachers: teacherKeys.size,
+        students: studentKeys.size,
+        activeUsers: activeKeys.size,
+        deactivatedUsers: deactivatedKeys.size,
+        pendingRegistrations: pendingRegs,
+        activeSubscriptions: activeSubs,
+        pendingPayments: pendingPays,
+        timetables: tts.length,
+        owners: owners.length,
+      });
+    } catch (err: any) {
+      setLoadError(err?.message || 'Failed to compute platform overview.');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    Promise.all([
-      fetchAllCollection<College>(COLLECTIONS.COLLEGES),
-      fetchAllCollection<User>(COLLECTIONS.USERS),
-      fetchAllCollection<Faculty>(COLLECTIONS.FACULTY),
-      fetchAllCollection<Student>(COLLECTIONS.STUDENTS),
-      fetchAllCollection<Timetable>(COLLECTIONS.TIMETABLES),
-      fetchAllCollection<any>(COLLECTIONS.OFFICIAL_OWNERS),
-      fetchAllCollection<CollegeRegistration>(COLLECTIONS.COLLEGE_REGISTRATIONS),
-      fetchAllCollection<CollegePayment>(COLLECTIONS.COLLEGE_PAYMENTS),
-    ])
-      .then(([cols, users, faculty, students, tts, owners, regs, payments]) => {
-        const adminsList = users.filter((u) => {
-          const r = (u.role || '').toUpperCase();
-          return r === 'COLLEGE_ADMIN' || r === 'ADMIN' || r === 'HOD';
-        });
-
-        // Deduplicate teachers & students across master collections + users collection
-        const teacherKeys = new Set<string>();
-        faculty.forEach((f) => teacherKeys.add((f.email || '').trim().toLowerCase() || f.id));
-        users
-          .filter((u) => (u.role || '').toUpperCase() === 'TEACHER')
-          .forEach((u) => teacherKeys.add((u.email || '').trim().toLowerCase() || u.uid));
-
-        const studentKeys = new Set<string>();
-        students.forEach((s) => studentKeys.add((s.email || '').trim().toLowerCase() || s.usn || s.id));
-        users
-          .filter((u) => (u.role || '').toUpperCase() === 'STUDENT')
-          .forEach((u) => studentKeys.add((u.email || '').trim().toLowerCase() || u.uid));
-
-        // Active vs Deactivated across users + master faculty/students
-        const activeKeys = new Set<string>();
-        const deactivatedKeys = new Set<string>();
-        const trackRecord = (rec: any, key: string) => {
-          const st = (rec?.accountStatus || rec?.status || '').toUpperCase();
-          if (rec?.active === false || st === 'DEACTIVATED' || st === 'ARCHIVED' || rec?.deleted) {
-            deactivatedKeys.add(key);
-          } else {
-            activeKeys.add(key);
-          }
-        };
-        users.forEach((u) => trackRecord(u, `U_${(u.email || u.uid).toLowerCase()}`));
-        faculty.forEach((f) => trackRecord(f, `F_${(f.email || f.id).toLowerCase()}`));
-        students.forEach((s) => trackRecord(s, `S_${(s.email || s.usn || s.id).toLowerCase()}`));
-
-        const pendingRegs = regs.filter(
-          (r) => r.paymentStatus === 'PAYMENT_PENDING' || r.paymentStatus === 'SUBMITTED_FOR_VERIFICATION'
-        ).length;
-        const pendingPays = payments.filter(
-          (p) => p.paymentStatus === 'PAYMENT_PENDING' || p.paymentStatus === 'SUBMITTED_FOR_VERIFICATION'
-        ).length;
-        const activeSubs = cols.filter(
-          (c) =>
-            c.active !== false &&
-            c.subscriptionStatus !== 'SUBSCRIPTION_EXPIRED' &&
-            c.subscriptionStatus !== 'REJECTED' &&
-            c.subscriptionStatus !== 'PAYMENT_PENDING'
-        ).length;
-
-        setStats({
-          colleges: cols.length,
-          admins: adminsList.length,
-          teachers: teacherKeys.size,
-          students: studentKeys.size,
-          activeUsers: activeKeys.size,
-          deactivatedUsers: deactivatedKeys.size,
-          pendingRegistrations: pendingRegs,
-          activeSubscriptions: activeSubs,
-          pendingPayments: pendingPays,
-          timetables: tts.length,
-          owners: owners.length,
-        });
-      })
-      .finally(() => setLoading(false));
+    loadOverview();
   }, []);
 
   const overviewStats = [
@@ -224,15 +302,33 @@ export function OwnerDashboardPage() {
       subtitle={`Signed in as ${currentUser?.name || 'Official Owner'} (${currentUser?.email})`}
     >
       <div className="space-y-6">
-        <div className="rounded-2xl bg-gradient-to-r from-campus-900 via-campus-800 to-campus-700 p-6 text-white shadow-lg">
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-blue-100">
-            GLOBAL SYSTEM OWNER
-          </span>
-          <h2 className="text-2xl font-extrabold mt-2">Platform Command Center &amp; Registration Overview</h2>
-          <p className="text-xs text-blue-100 mt-1 max-w-3xl">
-            Live Firebase telemetry across all registered colleges, administrators, faculty, students, subscriptions, and payment verifications.
-          </p>
+        <div className="rounded-2xl bg-gradient-to-r from-campus-900 via-campus-800 to-campus-700 p-6 text-white shadow-lg flex flex-wrap items-center justify-between gap-4">
+          <div>
+            <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-white/15 text-blue-100">
+              GLOBAL SYSTEM OWNER
+            </span>
+            <h2 className="text-2xl font-extrabold mt-2">Platform Command Center &amp; Registration Overview</h2>
+            <p className="text-xs text-blue-100 mt-1 max-w-3xl">
+              Live Firebase telemetry across all registered colleges, administrators, faculty, students, subscriptions, and payment verifications.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={loadOverview}
+            disabled={loading}
+            className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold border border-white/20 disabled:opacity-60"
+          >
+            <RefreshCw size={14} className={loading ? 'animate-spin' : ''} />
+            {loading ? 'Refreshing...' : 'Refresh Overview'}
+          </button>
         </div>
+
+        {loadError && (
+          <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-xs font-semibold text-amber-900 flex items-start gap-2">
+            <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-700" />
+            <span>{loadError}</span>
+          </div>
+        )}
 
         {/* Registration Overview */}
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">

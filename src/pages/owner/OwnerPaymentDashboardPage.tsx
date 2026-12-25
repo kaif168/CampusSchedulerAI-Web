@@ -86,18 +86,29 @@ export function OwnerPaymentDashboardPage() {
   const loadAll = async () => {
     setLoading(true);
     try {
-      const [pays, regs, subs, pl, cfg] = await Promise.all([
+      const results = await Promise.allSettled([
         fetchAllCollection<CollegePayment>(COLLECTIONS.COLLEGE_PAYMENTS),
         fetchAllCollection<CollegeRegistration>(COLLECTIONS.COLLEGE_REGISTRATIONS),
         fetchAllCollection<SubscriptionRecord>(COLLECTIONS.SUBSCRIPTION_RECORDS),
         fetchSubscriptionPlans(),
         fetchPaymentSettings(),
       ]);
-      setPayments(pays.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
-      setRegistrations(regs.sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
-      setSubscriptions(subs.sort((a, b) => Number(b.activatedAt || 0) - Number(a.activatedAt || 0)));
+      const pick = <T,>(idx: number, fallback: T): T =>
+        results[idx]?.status === 'fulfilled' ? (results[idx] as PromiseFulfilledResult<T>).value : fallback;
+
+      const pays = pick<CollegePayment[]>(0, []);
+      const regs = pick<CollegeRegistration[]>(1, []);
+      const subs = pick<SubscriptionRecord[]>(2, []);
+      const pl = pick<SubscriptionPlan[]>(3, []);
+      const cfg = pick<PaymentSettings>(4, settings);
+
+      setPayments([...pays].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setRegistrations([...regs].sort((a, b) => Number(b.createdAt || 0) - Number(a.createdAt || 0)));
+      setSubscriptions([...subs].sort((a, b) => Number(b.activatedAt || 0) - Number(a.activatedAt || 0)));
       setPlans(pl);
       setSettings(cfg);
+    } catch (err: any) {
+      setBanner(`Failed to load payments dashboard: ${err?.message || 'Unknown error'}`);
     } finally {
       setLoading(false);
     }
