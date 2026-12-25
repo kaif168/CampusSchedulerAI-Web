@@ -111,6 +111,7 @@ export function AdminDashboardPage() {
     { title: 'Published Timetables & Exports', desc: 'View, filter (ALL/B1/B2), download PDF & Excel', to: '/admin/timetables', icon: <Calendar size={20} /> },
     { title: 'Bulk Excel / CSV Import', desc: 'Import Faculty Master, Student Sections A/B, Rooms', to: '/admin/import', icon: <FileSpreadsheet size={20} /> },
     { title: 'Attendance Register & Audit', desc: 'Date-wise attendance register & anomaly audit', to: '/admin/attendance', icon: <ClipboardCheck size={20} /> },
+    { title: 'Medical Attendance Claims', desc: 'Monitor student medical claims & assigned class teachers', to: '/admin/medical-claims', icon: <ClipboardCheck size={20} /> },
     { title: 'Teacher Substitution & Leaves', desc: 'AI-ranked substitute matching for faculty leaves', to: '/admin/substitution', icon: <RefreshCw size={20} /> },
     { title: 'Profile Change Approvals', desc: 'Review & apply faculty/student profile modifications', to: '/admin/profile-requests', icon: <UserCheck size={20} /> },
     { title: 'Exam & IA Scheduling', desc: 'Schedule IA-1/IA-2/IA-3 & SEE exams with conflict checks', to: '/admin/exams', icon: <CalendarClock size={20} /> },

@@ -109,6 +109,9 @@ export interface Section {
   academicYear?: string;
   sectionName: string;
   studentCount: number;
+  classTeacherId?: string;
+  classTeacherUid?: string;
+  classTeacherName?: string;
 }
 
 export interface Classroom {
@@ -869,4 +872,69 @@ export interface UserRegistrationRequest {
   rejectedAt?: number;
   createdAt: number;
   updatedAt?: number;
+}
+
+export type MedicalClaimStatus =
+  | 'SUBMITTED'
+  | 'CLARIFICATION_REQUESTED'
+  | 'APPROVED'
+  | 'REJECTED';
+
+export interface MedicalClaimAttachment {
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  storagePath: string;
+  downloadUrl?: string;
+}
+
+export interface MedicalClaimHistoryEntry {
+  action: string;
+  actorUid: string;
+  actorName: string;
+  actorRole: string;
+  status: MedicalClaimStatus;
+  remarks?: string;
+  timestamp: number;
+}
+
+export interface MedicalAttendanceClaim {
+  id: string;
+  collegeId: string;
+  collegeName?: string;
+  studentUid: string;
+  studentName: string;
+  studentEmail?: string;
+  usn?: string;
+  departmentId?: string;
+  departmentName?: string;
+  semester: number;
+  semesterLabel?: string;
+  section: string;
+  classTeacherUid: string;
+  classTeacherFacultyId?: string;
+  classTeacherName: string;
+  classTeacherEmail?: string;
+  overallAttendancePct?: number;
+  lowAttendanceThreshold?: number;
+  affectedSubjects: string[];
+  reason: string;
+  hospitalized: boolean;
+  hospitalName?: string;
+  admissionDate?: string;
+  dischargeDate?: string;
+  absenceStartDate: string;
+  absenceEndDate: string;
+  returnDate: string;
+  additionalExplanation?: string;
+  attachments: MedicalClaimAttachment[];
+  status: MedicalClaimStatus;
+  reviewedByUid?: string;
+  reviewedByName?: string;
+  reviewedAt?: number;
+  teacherRemarks?: string;
+  rejectionReason?: string;
+  history: MedicalClaimHistoryEntry[];
+  createdAt: number;
+  updatedAt: number;
 }

@@ -80,6 +80,11 @@ import {
   OwnerFeedbackSupportPage,
 } from './pages/shared/FeedbackSupportPage';
 import {
+  AdminMedicalClaimsPage,
+  StudentMedicalClaimPage,
+  TeacherMedicalClaimsPage,
+} from './pages/shared/MedicalClaimsPages';
+import {
   AiAssistantPage,
   DiscussionForumPage,
   HelpCenterPage,
@@ -221,6 +226,7 @@ export default function App() {
               <Route path="/admin/structure" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AcademicStructurePage /></ProtectedRoute>} />
               <Route path="/admin/import" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><BulkImportPage /></ProtectedRoute>} />
               <Route path="/admin/attendance" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminAttendanceAuditPage /></ProtectedRoute>} />
+              <Route path="/admin/medical-claims" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminMedicalClaimsPage /></ProtectedRoute>} />
               <Route path="/admin/substitution" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminSubstitutionPage /></ProtectedRoute>} />
               <Route path="/admin/profile-requests" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><AdminProfileChangeRequestsPage /></ProtectedRoute>} />
               <Route path="/admin/exams" element={<ProtectedRoute allowedRoles={['COLLEGE_ADMIN', 'ADMIN', 'HOD']}><ExamAndIASchedulingPage /></ProtectedRoute>} />
@@ -235,6 +241,7 @@ export default function App() {
               <Route path="/teacher/subjects" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherSubjectsPage /></ProtectedRoute>} />
               <Route path="/teacher/students" element={<ProtectedRoute allowedRoles={['TEACHER']}><StudentManagementPage teacherMode /></ProtectedRoute>} />
               <Route path="/teacher/attendance" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAttendancePage /></ProtectedRoute>} />
+              <Route path="/teacher/medical-claims" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherMedicalClaimsPage /></ProtectedRoute>} />
               <Route path="/teacher/assignments" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherAssignmentsPage /></ProtectedRoute>} />
               <Route path="/teacher/resources" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherResourcesPage /></ProtectedRoute>} />
               <Route path="/teacher/quizzes" element={<ProtectedRoute allowedRoles={['TEACHER']}><TeacherQuizzesPage /></ProtectedRoute>} />
@@ -248,6 +255,7 @@ export default function App() {
               <Route path="/student" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentDashboardPage /></ProtectedRoute>} />
               <Route path="/student/timetable" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentTimetablePage /></ProtectedRoute>} />
               <Route path="/student/attendance" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAttendancePage /></ProtectedRoute>} />
+              <Route path="/student/medical-claims" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentMedicalClaimPage /></ProtectedRoute>} />
               <Route path="/student/academics" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentAcademicsPage /></ProtectedRoute>} />
               <Route path="/student/overview" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentOverviewPage /></ProtectedRoute>} />
               <Route path="/student/syllabus" element={<ProtectedRoute allowedRoles={['STUDENT']}><StudentSyllabusPage /></ProtectedRoute>} />

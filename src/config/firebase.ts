@@ -94,4 +94,5 @@ export const COLLECTIONS = {
   FEEDBACK_REQUESTS: "feedbackRequests",
   FEEDBACK_RESPONSES: "feedbackResponses",
   USER_REGISTRATION_REQUESTS: "user_registration_requests",
+  MEDICAL_ATTENDANCE_CLAIMS: "medicalAttendanceClaims",
 } as const;

@@ -1,0 +1,192 @@
+rules_version = '2';
+
+// ===============================================================
+// Cloud Storage Security Rules (CampusSchedulerAI & Web)
+// ===============================================================
+//
+// Protected Paths:
+//   - /medical_claims/{collegeId}/{studentUid}/{claimId}/{fileName}
+//       Private medical report attachments (JPG, PNG, PDF <= 5 MB).
+//       Upload: ONLY the authenticated active same-college student (uid == studentUid).
+//       Read: Student owner, assigned Class Teacher on the linked claim,
+//             same-college Admin/HOD, or Official Owner.
+//       Delete: Denied (preserves medical audit trail).
+//   - /assignmentSubmissions/{allPaths=**}
+//       Scoped to active authenticated users with 25 MB limit.
+//   - /resources/{allPaths=**}
+//       Read by active authenticated users; write by active Teacher/Admin/Owner (50 MB limit).
+//   - /profile_photos/{allPaths=**}
+//       Read by active authenticated users; image uploads (<= 5 MB) scoped by userId/admin.
+//   - All other unmatched paths: Denied by default.
+//
+// ===============================================================
+
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userDocExists() {
+      return isAuthenticated() &&
+        firestore.exists(/databases/(default)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveUserData(userData) {
+      return (!('deleted' in userData) || userData.deleted != true) &&
+        (!('active' in userData) || userData.active != false);
+    }
+
+    function isActiveUser() {
+      return userDocExists() && isActiveUserData(getUserData());
+    }
+
+    function hasRoleIn(userData, roles) {
+      return ('role' in userData) && userData.role is string && userData.role in roles;
+    }
+
+    function hasCollegeId(userData, collegeId) {
+      return collegeId is string &&
+        collegeId.size() > 0 &&
+        ('collegeId' in userData) &&
+        userData.collegeId is string &&
+        userData.collegeId == collegeId;
+    }
+
+    function isSameCollege(collegeId) {
+      return userDocExists() && isSameCollegeData(getUserData(), collegeId);
+    }
+
+    function isSameCollegeData(userData, collegeId) {
+      return isActiveUserData(userData) && hasCollegeId(userData, collegeId);
+    }
+
+    function isCollegeAdmin() {
+      return userDocExists() && isCollegeAdminData(getUserData());
+    }
+
+    function isCollegeAdminData(userData) {
+      return isActiveUserData(userData) && hasRoleIn(userData, ['COLLEGE_ADMIN', 'ADMIN', 'HOD']);
+    }
+
+    function isTeacherData(userData) {
+      return isActiveUserData(userData) && hasRoleIn(userData, ['TEACHER', 'FACULTY']);
+    }
+
+    function isTeacher() {
+      return userDocExists() && isTeacherData(getUserData());
+    }
+
+    function isStudentData(userData) {
+      return isActiveUserData(userData) && hasRoleIn(userData, ['STUDENT']);
+    }
+
+    function isStudent() {
+      return userDocExists() && isStudentData(getUserData());
+    }
+
+    function isOfficialOwnerDocValid(ownerData) {
+      return ('active' in ownerData) &&
+        ownerData.active == true &&
+        ('role' in ownerData) &&
+        ownerData.role == 'OFFICIAL_OWNER';
+    }
+
+    function isOfficialOwner() {
+      return isAuthenticated() && (
+        ('officialOwner' in request.auth.token && request.auth.token.officialOwner == true) ||
+        ('role' in request.auth.token && request.auth.token.role == 'OFFICIAL_OWNER') ||
+        (firestore.exists(/databases/(default)/documents/officialOwners/$(request.auth.uid)) &&
+          isOfficialOwnerDocValid(firestore.get(/databases/(default)/documents/officialOwners/$(request.auth.uid)).data)) ||
+        (userDocExists() &&
+          isActiveUserData(getUserData()) &&
+          hasRoleIn(getUserData(), ['OFFICIAL_OWNER', 'OWNER']))
+      );
+    }
+
+    function isClaimAssignedTeacherData(claimData, collegeId, studentUid) {
+      return ('collegeId' in claimData) &&
+        claimData.collegeId == collegeId &&
+        ('studentUid' in claimData) &&
+        claimData.studentUid == studentUid &&
+        ('classTeacherUid' in claimData) &&
+        claimData.classTeacherUid == request.auth.uid;
+    }
+
+    function isAssignedClassTeacherForClaim(collegeId, studentUid, claimId) {
+      return isTeacher() &&
+        isSameCollege(collegeId) &&
+        firestore.exists(/databases/(default)/documents/medicalAttendanceClaims/$(claimId)) &&
+        isClaimAssignedTeacherData(
+          firestore.get(/databases/(default)/documents/medicalAttendanceClaims/$(claimId)).data,
+          collegeId,
+          studentUid
+        );
+    }
+
+    // Private Medical Claim Attachments
+    match /medical_claims/{collegeId}/{studentUid}/{claimId}/{fileName} {
+      allow read: if isOfficialOwner() ||
+        (isActiveUser() && request.auth.uid == studentUid && isSameCollege(collegeId)) ||
+        (isCollegeAdmin() && isSameCollege(collegeId)) ||
+        isAssignedClassTeacherForClaim(collegeId, studentUid, claimId);
+
+      allow create, update: if isStudent() &&
+        request.auth.uid == studentUid &&
+        isSameCollege(collegeId) &&
+        claimId.size() > 0 && claimId.size() <= 128 &&
+        fileName.size() > 0 && fileName.size() <= 255 &&
+        request.resource != null &&
+        request.resource.size > 0 &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType in ['image/jpeg', 'image/png', 'application/pdf'];
+
+      allow delete: if false;
+    }
+
+    // Existing App Storage Paths (Safely Scoped for Active Authenticated Users)
+    match /assignmentSubmissions/{allPaths=**} {
+      allow read: if isActiveUser() || isOfficialOwner();
+      allow create, update: if (isStudent() || isTeacher() || isCollegeAdmin() || isOfficialOwner()) &&
+        request.resource != null &&
+        request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isTeacher() || isCollegeAdmin() || isOfficialOwner();
+    }
+
+    match /resources/{allPaths=**} {
+      allow read: if isActiveUser() || isOfficialOwner();
+      allow create, update: if (isTeacher() || isCollegeAdmin() || isOfficialOwner()) &&
+        request.resource != null &&
+        request.resource.size <= 50 * 1024 * 1024;
+      allow delete: if isTeacher() || isCollegeAdmin() || isOfficialOwner();
+    }
+
+    match /profile_photos/{userId}/{allPaths=**} {
+      allow read: if isActiveUser() || isOfficialOwner();
+      allow create, update: if ((isActiveUser() && request.auth.uid == userId) || isCollegeAdmin() || isOfficialOwner()) &&
+        request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+      allow delete: if (isActiveUser() && request.auth.uid == userId) || isCollegeAdmin() || isOfficialOwner();
+    }
+
+    match /profile_photos/{fileName} {
+      allow read: if isActiveUser() || isOfficialOwner();
+      allow create, update: if isActiveUser() &&
+        request.resource != null &&
+        request.resource.size <= 5 * 1024 * 1024 &&
+        request.resource.contentType.matches('image/.*');
+      allow delete: if isCollegeAdmin() || isOfficialOwner();
+    }
+
+    // Default Deny Catch-All
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

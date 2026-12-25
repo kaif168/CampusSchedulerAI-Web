@@ -34,7 +34,11 @@ import {
   Semester,
   Student,
   Subject,
+  Timetable,
+  User,
 } from '../../types/models';
+import { collection, getDocs, query, where } from 'firebase/firestore';
+import { db } from '../../config/firebase';
 import { DashboardLayout } from '../../components/Layout';
 import {
   extractSemesterNumber,
@@ -505,6 +509,8 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
   const { currentUser } = useAuth();
   const collegeId = currentUser?.collegeId || 'COLLEGE_1789406176044';
   const [students, setStudents] = useState<Student[]>([]);
+  const [sections, setSections] = useState<Section[]>([]);
+  const [timetables, setTimetables] = useState<Timetable[]>([]);
   const [search, setSearch] = useState('');
   const [semFilter, setSemFilter] = useState('ALL');
   const [secFilter, setSecFilter] = useState('ALL');
@@ -516,8 +522,16 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
 
   const load = () => {
     setLoading(true);
-    fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId)
-      .then((res) => setStudents(res.sort((a, b) => (a.usn || '').localeCompare(b.usn || ''))))
+    Promise.all([
+      fetchCollection<Student>(COLLECTIONS.STUDENTS, collegeId),
+      fetchCollection<Section>(COLLECTIONS.SECTIONS, collegeId).catch(() => [] as Section[]),
+      fetchCollection<Timetable>(COLLECTIONS.TIMETABLES, collegeId).catch(() => [] as Timetable[]),
+    ])
+      .then(([res, secs, tts]) => {
+        setStudents(res.sort((a, b) => (a.usn || '').localeCompare(b.usn || '')));
+        setSections(secs);
+        setTimetables(tts);
+      })
       .finally(() => setLoading(false));
   };
   useEffect(() => {
@@ -762,17 +776,34 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                 <th className="p-3">Student Name</th>
                 <th className="p-3">Email & Phone</th>
                 <th className="p-3">Cohort</th>
+                <th className="p-3">Assigned Class Teacher</th>
                 {!teacherMode && <th className="p-3">Auth Status</th>}
                 {!teacherMode && <th className="p-3 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {loading ? (
-                <tr><td colSpan={teacherMode ? 4 : 6} className="p-6 text-center text-slate-500">Loading students...</td></tr>
+                <tr><td colSpan={teacherMode ? 5 : 7} className="p-6 text-center text-slate-500">Loading students...</td></tr>
               ) : filtered.length === 0 ? (
-                <tr><td colSpan={teacherMode ? 4 : 6} className="p-6 text-center text-slate-500">No matching students found.</td></tr>
+                <tr><td colSpan={teacherMode ? 5 : 7} className="p-6 text-center text-slate-500">No matching students found.</td></tr>
               ) : (
-                filtered.map((s) => (
+                filtered.map((s) => {
+                  const sSem = extractSemesterNumber(s.semester);
+                  const sSec = normalizeSection(s.section);
+                  const secMatch = sections.find(
+                    (sec) =>
+                      extractSemesterNumber(sec.semester || sec.semesterNumber) === sSem &&
+                      normalizeSection(sec.sectionName) === sSec &&
+                      (!s.departmentId || !sec.departmentId || sec.departmentId === s.departmentId)
+                  );
+                  const ttMatch = timetables.find(
+                    (tt) =>
+                      extractSemesterNumber(tt.semester) === sSem &&
+                      normalizeSection(tt.section) === sSec &&
+                      (!s.departmentId || !tt.departmentId || tt.departmentId === s.departmentId)
+                  );
+                  const ctName = secMatch?.classTeacherName || ttMatch?.classTeacherName || '';
+                  return (
                   <tr key={getRecordDocId(s)} className="hover:bg-slate-50">
                     <td className="p-3 font-mono font-bold text-campus-800">{s.usn}</td>
                     <td className="p-3 font-semibold text-slate-900">{s.name}</td>
@@ -784,6 +815,17 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                       <span className="px-2 py-0.5 rounded bg-blue-50 text-campus-800 font-bold text-[10px]">
                         Sem {s.semester} • Sec {s.section}
                       </span>
+                    </td>
+                    <td className="p-3">
+                      {ctName ? (
+                        <span className="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold text-[10px]">
+                          {ctName}
+                        </span>
+                      ) : (
+                        <span className="px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold text-[10px]">
+                          Not Mapped
+                        </span>
+                      )}
                     </td>
                     {!teacherMode && (
                       <td className="p-3">
@@ -829,7 +871,8 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                       </td>
                     )}
                   </tr>
-                ))
+                  );
+                })
               )}
             </tbody>
           </table>
@@ -1181,14 +1224,39 @@ export function AcademicStructurePage() {
   const [departments, setDepartments] = useState<Department[]>([]);
   const [semesters, setSemesters] = useState<Semester[]>([]);
   const [sections, setSections] = useState<Section[]>([]);
+  const [teacherOptions, setTeacherOptions] = useState<{ uid: string; facultyId?: string; name: string }[]>([]);
   const [deptForm, setDeptForm] = useState({ name: '', code: '' });
   const [semNum, setSemNum] = useState(7);
-  const [secForm, setSecForm] = useState({ semester: 7, sectionName: 'A', studentCount: 60 });
+  const [secForm, setSecForm] = useState({ semester: 7, sectionName: 'A', studentCount: 60, classTeacherUid: '' });
 
   const load = () => {
     fetchCollection<Department>(COLLECTIONS.DEPARTMENTS, collegeId).then(setDepartments);
     fetchCollection<Semester>(COLLECTIONS.SEMESTERS, collegeId).then(setSemesters);
     fetchCollection<Section>(COLLECTIONS.SECTIONS, collegeId).then(setSections);
+    Promise.all([
+      fetchCollection<Faculty>(COLLECTIONS.FACULTY, collegeId).catch(() => [] as Faculty[]),
+      getDocs(query(collection(db, COLLECTIONS.USERS), where('collegeId', '==', collegeId)))
+        .then((s) => s.docs.map((d) => ({ uid: d.id, ...(d.data() as any) } as User)))
+        .catch(() => [] as User[]),
+    ]).then(([facs, usrs]) => {
+      const opts = usrs
+        .filter((u) => {
+          const r = String(u.role || '').toUpperCase();
+          return (r === 'TEACHER' || r === 'FACULTY') && u.active !== false && u.deleted !== true;
+        })
+        .map((u) => {
+          const fac = facs.find(
+            (f) => f.uid === u.uid || (u.email && (f.email || '').toLowerCase() === u.email.toLowerCase())
+          );
+          return {
+            uid: u.uid,
+            facultyId: fac?.id || u.facultyId,
+            name: u.name || fac?.name || u.email || 'Teacher',
+          };
+        })
+        .sort((a, b) => a.name.localeCompare(b.name));
+      setTeacherOptions(opts);
+    });
   };
   useEffect(() => {
     load();
@@ -1302,11 +1370,12 @@ export function AcademicStructurePage() {
 
         {/* Sections */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 space-y-4">
-          <h3 className="text-sm font-bold text-slate-900">Sections ({sections.length})</h3>
+          <h3 className="text-sm font-bold text-slate-900">Sections &amp; Class Teachers ({sections.length})</h3>
           <form
             onSubmit={async (e) => {
               e.preventDefault();
               const id = `SEC_${secForm.semester}_${secForm.sectionName.toUpperCase()}_${Date.now()}`;
+              const ct = teacherOptions.find((t) => t.uid === secForm.classTeacherUid);
               await saveDocument(COLLECTIONS.SECTIONS, id, {
                 id,
                 collegeId,
@@ -1315,6 +1384,13 @@ export function AcademicStructurePage() {
                 semesterNumber: secForm.semester,
                 sectionName: secForm.sectionName.trim().toUpperCase(),
                 studentCount: secForm.studentCount,
+                ...(ct
+                  ? {
+                      classTeacherUid: ct.uid,
+                      classTeacherId: ct.facultyId || ct.uid,
+                      classTeacherName: ct.name,
+                    }
+                  : {}),
               });
               load();
             }}
@@ -1341,16 +1417,52 @@ export function AcademicStructurePage() {
                 + Add
               </button>
             </div>
+            <select
+              value={secForm.classTeacherUid}
+              onChange={(e) => setSecForm({ ...secForm, classTeacherUid: e.target.value })}
+              className="w-full px-2.5 py-2 text-xs border border-slate-300 rounded-lg bg-white"
+            >
+              <option value="">Assign Class Teacher (recommended for Medical Claims)</option>
+              {teacherOptions.map((t) => (
+                <option key={t.uid} value={t.uid}>
+                  {t.name}
+                </option>
+              ))}
+            </select>
           </form>
           <div className="divide-y divide-slate-100 text-xs">
             {sections.map((sec) => (
-              <div key={sec.id} className="py-2 flex justify-between items-center">
-                <span className="font-bold text-slate-800">
-                  Sem {sec.semester || sec.semesterNumber} • Section {sec.sectionName} ({sec.studentCount || 60} students)
-                </span>
-                <button onClick={() => deleteDocument(COLLECTIONS.SECTIONS, sec.id).then(load)} className="text-red-500">
-                  <Trash2 size={13} />
-                </button>
+              <div key={sec.id} className="py-2.5 space-y-1.5">
+                <div className="flex justify-between items-center">
+                  <span className="font-bold text-slate-800">
+                    Sem {sec.semester || sec.semesterNumber} • Section {sec.sectionName} ({sec.studentCount || 60} students)
+                  </span>
+                  <button onClick={() => deleteDocument(COLLECTIONS.SECTIONS, sec.id).then(load)} className="text-red-500">
+                    <Trash2 size={13} />
+                  </button>
+                </div>
+                <select
+                  value={sec.classTeacherUid || ''}
+                  onChange={async (e) => {
+                    const chosen = teacherOptions.find((t) => t.uid === e.target.value);
+                    await saveDocument(COLLECTIONS.SECTIONS, sec.id, {
+                      classTeacherUid: chosen?.uid || '',
+                      classTeacherId: chosen?.facultyId || chosen?.uid || '',
+                      classTeacherName: chosen?.name || '',
+                    });
+                    load();
+                  }}
+                  className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded bg-slate-50"
+                >
+                  <option value="">
+                    {sec.classTeacherName ? `Mapped: ${sec.classTeacherName} (Select to link UID)` : 'Unassigned — Select Class Teacher'}
+                  </option>
+                  {teacherOptions.map((t) => (
+                    <option key={t.uid} value={t.uid}>
+                      Class Teacher: {t.name}
+                    </option>
+                  ))}
+                </select>
               </div>
             ))}
           </div>

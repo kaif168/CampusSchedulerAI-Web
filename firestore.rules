@@ -55,6 +55,7 @@ rules_version = '2';
 //   - user_registration_requests/{reqId}: userUid, collegeId, requestedRole ('TEACHER'|'STUDENT'), status, approvalStatus
 //   - profile_change_requests/{reqId}: userUid, collegeId, userRole, approverTarget, status
 //   - feedbackRequests/{fbId}, feedbackResponses/{respId}: userUid/feedbackId, collegeId, approverTarget, status
+//   - medicalAttendanceClaims/{claimId}: id, collegeId, studentUid, classTeacherUid, status, attachments, history (private medical workflow)
 //   - announcements/{annId}, platformUpdates/{updateId}, notifications/{notifId}, userNotifications/{stateId}, reminders/{reminderId}
 //
 // ===============================================================
@@ -501,6 +502,9 @@ service cloud.firestore {
         isValidOptionalString(data, 'section', 64) &&
         isValidOptionalString(data, 'sectionId', 64) &&
         isValidOptionalString(data, 'batch', 64) &&
+        isValidOptionalString(data, 'classTeacherId', 128) &&
+        isValidOptionalString(data, 'classTeacherUid', 128) &&
+        isValidOptionalString(data, 'classTeacherName', 200) &&
         isValidOptionalBool(data, 'active') &&
         isValidOptionalString(data, 'accountStatus', 64) &&
         isValidOptionalString(data, 'approvalStatus', 64) &&
@@ -826,6 +830,57 @@ service cloud.firestore {
         ('title' in data) && isValidString(data.title, 1, 300) &&
         isValidOptionalString(data, 'dateTime', 128) &&
         isValidOptionalBool(data, 'completed');
+    }
+
+    function isValidMedicalAttendanceClaim(data) {
+      return data.keys().hasOnly([
+          'id', 'collegeId', 'collegeName', 'studentUid', 'studentName', 'studentEmail',
+          'usn', 'departmentId', 'departmentName', 'semester', 'semesterLabel', 'section',
+          'classTeacherUid', 'classTeacherFacultyId', 'classTeacherName', 'classTeacherEmail',
+          'overallAttendancePct', 'lowAttendanceThreshold', 'affectedSubjects',
+          'reason', 'hospitalized', 'hospitalName', 'admissionDate', 'dischargeDate',
+          'absenceStartDate', 'absenceEndDate', 'returnDate', 'additionalExplanation',
+          'attachments', 'status', 'reviewedByUid', 'reviewedByName', 'reviewedAt',
+          'teacherRemarks', 'rejectionReason', 'history', 'createdAt', 'updatedAt'
+        ]) &&
+        ('id' in data) && isValidString(data.id, 1, 128) &&
+        ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
+        ('studentUid' in data) && isValidString(data.studentUid, 1, 128) &&
+        ('studentName' in data) && isValidString(data.studentName, 1, 200) &&
+        ('classTeacherUid' in data) && isValidString(data.classTeacherUid, 1, 128) &&
+        ('classTeacherName' in data) && isValidString(data.classTeacherName, 1, 200) &&
+        ('reason' in data) && isValidString(data.reason, 1, 3000) &&
+        ('absenceStartDate' in data) && isValidString(data.absenceStartDate, 1, 40) &&
+        ('absenceEndDate' in data) && isValidString(data.absenceEndDate, 1, 40) &&
+        ('returnDate' in data) && isValidString(data.returnDate, 1, 40) &&
+        ('status' in data) && data.status in ['SUBMITTED', 'CLARIFICATION_REQUESTED', 'APPROVED', 'REJECTED'] &&
+        isValidOptionalString(data, 'collegeName', 250) &&
+        isValidOptionalString(data, 'studentEmail', 254) &&
+        isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalString(data, 'departmentId', 128) &&
+        isValidOptionalString(data, 'departmentName', 200) &&
+        isValidOptionalString(data, 'semesterLabel', 64) &&
+        isValidOptionalString(data, 'section', 64) &&
+        isValidOptionalString(data, 'classTeacherFacultyId', 128) &&
+        isValidOptionalString(data, 'classTeacherEmail', 254) &&
+        isValidOptionalString(data, 'hospitalName', 250) &&
+        isValidOptionalString(data, 'admissionDate', 40) &&
+        isValidOptionalString(data, 'dischargeDate', 40) &&
+        isValidOptionalString(data, 'additionalExplanation', 5000) &&
+        isValidOptionalString(data, 'reviewedByUid', 128) &&
+        isValidOptionalString(data, 'reviewedByName', 200) &&
+        isValidOptionalString(data, 'teacherRemarks', 3000) &&
+        isValidOptionalString(data, 'rejectionReason', 3000) &&
+        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalNumber(data, 'overallAttendancePct') &&
+        isValidOptionalNumber(data, 'lowAttendanceThreshold') &&
+        isValidOptionalBool(data, 'hospitalized') &&
+        isValidOptionalList(data, 'affectedSubjects', 30) &&
+        ('attachments' in data) && data.attachments is list && data.attachments.size() >= 1 && data.attachments.size() <= 10 &&
+        isValidOptionalList(data, 'history', 50) &&
+        isValidOptionalTimestampOrNumber(data, 'createdAt') &&
+        isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'reviewedAt');
     }
 
     // ===============================================================
@@ -1504,6 +1559,62 @@ service cloud.firestore {
       allow create: if (isOfficialOwner() || (isAuthenticated() && 'userUid' in request.resource.data && request.resource.data.userUid == request.auth.uid)) && isValidUserNotification(request.resource.data);
       allow update: if (isOfficialOwner() || (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid && 'userUid' in request.resource.data && request.resource.data.userUid == request.auth.uid)) && isValidUserNotification(request.resource.data);
       allow delete: if isOfficialOwner() || (isAuthenticated() && 'userUid' in resource.data && resource.data.userUid == request.auth.uid);
+    }
+
+    // ===============================================================
+    // Private Medical Attendance Claims (Strictly Scoped to Student,
+    // Assigned Class Teacher, College Admin, and Official Owner)
+    // ===============================================================
+
+    match /medicalAttendanceClaims/{claimId} {
+      allow read: if isOfficialOwner() || (
+        isAuthenticated() &&
+        ('collegeId' in resource.data) &&
+        isSameCollege(resource.data.collegeId) &&
+        (
+          (isStudent() && ('studentUid' in resource.data) && resource.data.studentUid == request.auth.uid) ||
+          (isTeacher() && ('classTeacherUid' in resource.data) && resource.data.classTeacherUid == request.auth.uid) ||
+          isCollegeAdmin()
+        )
+      );
+
+      allow create: if isStudent() &&
+        ('studentUid' in request.resource.data) &&
+        request.resource.data.studentUid == request.auth.uid &&
+        ('collegeId' in request.resource.data) &&
+        isSameCollege(request.resource.data.collegeId) &&
+        request.resource.data.status == 'SUBMITTED' &&
+        isValidMedicalAttendanceClaim(request.resource.data);
+
+      allow update: if isValidMedicalAttendanceClaim(request.resource.data) && (
+        (
+          isTeacher() &&
+          ('collegeId' in resource.data) &&
+          isSameCollege(resource.data.collegeId) &&
+          ('classTeacherUid' in resource.data) &&
+          resource.data.classTeacherUid == request.auth.uid &&
+          areImmutableFieldsUnchanged(['id', 'collegeId', 'studentUid', 'classTeacherUid', 'attachments', 'createdAt']) &&
+          request.resource.data.status in ['SUBMITTED', 'CLARIFICATION_REQUESTED', 'APPROVED', 'REJECTED']
+        ) ||
+        (
+          isStudent() &&
+          ('collegeId' in resource.data) &&
+          isSameCollege(resource.data.collegeId) &&
+          ('studentUid' in resource.data) &&
+          resource.data.studentUid == request.auth.uid &&
+          resource.data.status == 'CLARIFICATION_REQUESTED' &&
+          request.resource.data.status == 'SUBMITTED' &&
+          areImmutableFieldsUnchanged(['id', 'collegeId', 'studentUid', 'classTeacherUid', 'createdAt', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'teacherRemarks', 'rejectionReason'])
+        ) ||
+        (
+          isCollegeAdmin() &&
+          ('collegeId' in resource.data) &&
+          isSameCollege(resource.data.collegeId) &&
+          areImmutableFieldsUnchanged(['id', 'collegeId', 'studentUid', 'attachments', 'createdAt', 'status', 'reviewedByUid', 'reviewedByName', 'reviewedAt', 'teacherRemarks', 'rejectionReason'])
+        )
+      );
+
+      allow delete: if false;
     }
 
     // Default Deny Catch-All

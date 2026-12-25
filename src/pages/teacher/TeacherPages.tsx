@@ -444,6 +444,7 @@ export function TeacherSubjectsPage() {
 
 export function TeacherAttendancePage() {
   const { currentUser, collegeId, sessions, students } = useTeacherData();
+  const navigate = useNavigate();
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [date, setDate] = useState(getTodayIsoIst());
   const [presentMap, setPresentMap] = useState<Record<string, boolean>>({});
@@ -521,6 +522,18 @@ export function TeacherAttendancePage() {
   return (
     <DashboardLayout title="Take Class Attendance" subtitle="Mark and sync live attendance records to Cloud Firestore">
       <div className="space-y-5">
+        <div className="p-3.5 rounded-2xl bg-blue-50 border border-blue-200 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <span className="font-semibold text-blue-950">
+            Assigned Class Teacher? Review &amp; verify student medical attendance claims for your section.
+          </span>
+          <button
+            type="button"
+            onClick={() => navigate('/teacher/medical-claims')}
+            className="px-3.5 py-2 rounded-xl bg-campus-700 text-white font-bold inline-flex items-center gap-1.5"
+          >
+            <CheckSquare size={14} /> Open Medical Attendance Claims
+          </button>
+        </div>
         {statusMsg && <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-900">{statusMsg}</div>}
 
         <div className="bg-white p-4 rounded-2xl border border-slate-200 grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
+  AlertTriangle,
   Award,
   BookOpen,
   Calendar,
@@ -10,6 +11,7 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  Hospital,
   Layers,
   Sparkles,
 } from 'lucide-react';
@@ -17,6 +19,10 @@ import { COLLECTIONS } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
 import { detectCurrentClass } from '../../engine/academicEngines';
 import { fetchCollection, fetchCollectionWhere, saveDocument } from '../../services/firestoreService';
+import {
+  computeStudentAttendanceSummary,
+  LOW_ATTENDANCE_THRESHOLD,
+} from '../../services/medicalClaimService';
 import {
   Assignment,
   AssignmentSubmission,
@@ -352,6 +358,7 @@ export function StudentTimetablePage() {
 
 export function StudentAttendancePage() {
   const { currentUser, collegeId, studentSem, studentSec } = useStudentScheduleData();
+  const navigate = useNavigate();
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
 
   useEffect(() => {
@@ -378,10 +385,18 @@ export function StudentAttendancePage() {
     bySubject.set(sub, cur);
   });
 
-  const totalP = records.filter((r) => r.present || r.status === 'PRESENT').length;
-  const totalAbsent = records.length - totalP;
-  const overallPct = records.length ? Math.round((totalP * 100) / records.length) : 0;
-  const overallStatus = records.length === 0 ? 'No Records' : overallPct >= 75 ? 'Eligible (Good)' : 'Low (< 75%)';
+  const summary = computeStudentAttendanceSummary(records, LOW_ATTENDANCE_THRESHOLD);
+  const totalP = summary.attended;
+  const totalAbsent = summary.absent;
+  const overallPct = summary.overallPct;
+  const overallStatus =
+    records.length === 0
+      ? 'No Records'
+      : summary.lowSubjects.length > 0 && overallPct >= 75
+      ? `Warning (${summary.lowSubjects.length} Subject Low)`
+      : overallPct >= 75
+      ? 'Eligible (Good)'
+      : 'Low (< 75%)';
 
   return (
     <DashboardLayout
@@ -389,6 +404,43 @@ export function StudentAttendancePage() {
       subtitle={`Attendance summary, subject breakdown & date-wise history • Semester ${studentSem} Sec ${studentSec}`}
     >
       <div className="space-y-5">
+        {/* Low Attendance & Medical Attendance Claim Callout (shown when ANY subject < 75% OR overall < 75%, plus always accessible) */}
+        <div
+          className={`p-4 rounded-2xl border flex flex-wrap items-center justify-between gap-3 ${
+            summary.hasAnyLowSubject
+              ? 'bg-amber-50 border-amber-300 text-amber-950'
+              : 'bg-blue-50 border-blue-200 text-blue-950'
+          }`}
+        >
+          <div className="flex items-start gap-2.5 text-xs">
+            {summary.hasAnyLowSubject ? (
+              <AlertTriangle size={18} className="shrink-0 mt-0.5 text-amber-700" />
+            ) : (
+              <Hospital size={18} className="shrink-0 mt-0.5 text-campus-700" />
+            )}
+            <div>
+              <p className="font-extrabold text-sm">
+                {summary.hasAnyLowSubject
+                  ? `Low Attendance Detected (< 75%): ${
+                      summary.lowSubjects.length > 0
+                        ? summary.lowSubjects.map((s) => `${s.subjectName} (${s.percentage}%)`).join(', ')
+                        : `Overall ${overallPct}%`
+                    }`
+                  : 'Need Medical Leave Verification?'}
+              </p>
+              <p className="mt-0.5 opacity-90">
+                Submit a Medical Attendance Claim with JPG/PNG/PDF proof directly to your Assigned Class Teacher (you can select one or multiple affected subjects in a single claim).
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => navigate('/student/medical-claims')}
+            className="px-4 py-2 rounded-xl bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 shadow-sm"
+          >
+            <Hospital size={14} /> Submit Medical Attendance Claim
+          </button>
+        </div>
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-4">
           <div className="bg-white p-4 rounded-xl border border-slate-200">
             <p className="text-xs text-slate-500">Overall Attendance</p>
