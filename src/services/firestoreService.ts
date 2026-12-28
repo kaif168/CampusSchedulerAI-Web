@@ -115,6 +115,32 @@ export async function batchSaveDocuments(
   }
 }
 
+export function isPlaceholderUid(uid?: string | null): boolean {
+  if (!uid) return true;
+  const u = String(uid).trim();
+  if (!u) return true;
+  return (
+    u.startsWith('UID_') ||
+    u.startsWith('AUTH_') ||
+    u.startsWith('FAC_') ||
+    u.startsWith('STU_') ||
+    u.startsWith('USR_')
+  );
+}
+
+async function getCallerAuthDebugSummary(): Promise<string> {
+  try {
+    const uid = auth.currentUser?.uid;
+    if (!uid) return 'no-auth';
+    const snap = await getDoc(doc(db, COLLECTIONS.USERS, uid));
+    if (!snap.exists()) return `users/${uid}:MISSING`;
+    const d = snap.data() as any;
+    return `users/${uid}={role:${d.role},active:${d.active},acct:${d.accountStatus},st:${d.status},appr:${d.approvalStatus},del:${d.deleted},col:${d.collegeId}}`;
+  } catch (e: any) {
+    return `diag-err:${e?.message || e}`;
+  }
+}
+
 function generateTempPassword(): string {
   const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789!@#$%^&*()-_=+';
   let out = '';
@@ -242,7 +268,7 @@ export async function provisionTeacherAccount(
   }
 
   const secondaryAuth = getSecondaryAuth('TeacherProvisioningWebApp');
-  let authUid = faculty.uid && !faculty.uid.startsWith('UID_') ? faculty.uid : '';
+  let authUid = !isPlaceholderUid(faculty.uid) ? String(faculty.uid).trim() : '';
   let createdNew = false;
   let resetStatus = 'not_needed';
 
@@ -262,7 +288,11 @@ export async function provisionTeacherAccount(
       if (!authUid) {
         try {
           const existing = await findExistingUserDocByEmail(cleanEmail);
-          if (existing) authUid = existing.uid;
+          if (existing && !isPlaceholderUid(existing.uid)) {
+            authUid = existing.uid;
+          } else if (existing && !isPlaceholderUid(existing.data?.uid)) {
+            authUid = String(existing.data.uid).trim();
+          }
         } catch {
           // Ignore lookup miss
         }
@@ -289,7 +319,7 @@ export async function provisionTeacherAccount(
   const collegeId = (faculty.collegeId || adminUser.collegeId || '').trim();
   const safeName = String(faculty.name || cleanEmail.split('@')[0] || 'Faculty Member').trim().slice(0, 200);
   const safePhone = String(faculty.phone ?? '').trim().slice(0, 40);
-  if (authUid && !authUid.startsWith('UID_')) {
+  if (authUid && !isPlaceholderUid(authUid)) {
     const userDoc: User = {
       uid: authUid,
       name: safeName,
@@ -312,8 +342,9 @@ export async function provisionTeacherAccount(
     try {
       await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
     } catch (err: any) {
+      const callerInfo = await getCallerAuthDebugSummary();
       throw new Error(
-        `Permission error updating users/${authUid} (admin=${adminUser.uid}, adminRole=${adminUser.role}, college=${collegeId}, facCollege=${faculty.collegeId || ''}): ${err?.message || err}`
+        `Permission error updating users/${authUid} (${callerInfo}): ${err?.message || err}`
       );
     }
   }
@@ -331,12 +362,13 @@ export async function provisionTeacherAccount(
       accountStatus: 'APPROVED',
       approvalStatus: 'approved',
     };
-    if (authUid && !authUid.startsWith('UID_')) facUpdates.uid = authUid;
+    if (authUid && !isPlaceholderUid(authUid)) facUpdates.uid = authUid;
     try {
       await setDoc(doc(db, COLLECTIONS.FACULTY, targetDocId), facUpdates, { merge: true });
     } catch (err: any) {
+      const callerInfo = await getCallerAuthDebugSummary();
       throw new Error(
-        `Permission error updating faculty/${targetDocId} (admin=${adminUser.uid}, college=${collegeId}): ${err?.message || err}`
+        `Permission error updating faculty/${targetDocId} (${callerInfo}): ${err?.message || err}`
       );
     }
   }
@@ -382,7 +414,7 @@ export async function provisionStudentAccount(
   }
 
   const secondaryAuth = getSecondaryAuth('StudentProvisioningWebApp');
-  let authUid = student.uid && !student.uid.startsWith('UID_') ? student.uid : '';
+  let authUid = !isPlaceholderUid(student.uid) ? String(student.uid).trim() : '';
   let createdNew = false;
   let resetStatus = 'not_needed';
 
@@ -402,7 +434,11 @@ export async function provisionStudentAccount(
       if (!authUid) {
         try {
           const existing = await findExistingUserDocByEmail(cleanEmail);
-          if (existing) authUid = existing.uid;
+          if (existing && !isPlaceholderUid(existing.uid)) {
+            authUid = existing.uid;
+          } else if (existing && !isPlaceholderUid(existing.data?.uid)) {
+            authUid = String(existing.data.uid).trim();
+          }
         } catch {
           // Ignore lookup miss
         }
@@ -430,7 +466,7 @@ export async function provisionStudentAccount(
   const safeName = String(student.name || cleanEmail.split('@')[0] || 'Student').trim().slice(0, 200);
   const safePhone = String(student.phone ?? '').trim().slice(0, 40);
   const safeUsn = String(student.usn ?? '').trim().slice(0, 64);
-  if (authUid && !authUid.startsWith('UID_')) {
+  if (authUid && !isPlaceholderUid(authUid)) {
     const userDoc: User = {
       uid: authUid,
       name: safeName,
@@ -451,8 +487,9 @@ export async function provisionStudentAccount(
     try {
       await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
     } catch (err: any) {
+      const callerInfo = await getCallerAuthDebugSummary();
       throw new Error(
-        `Permission error updating users/${authUid} (admin=${adminUser.uid}, adminRole=${adminUser.role}, college=${collegeId}, stuCollege=${student.collegeId || ''}): ${err?.message || err}`
+        `Permission error updating users/${authUid} (${callerInfo}): ${err?.message || err}`
       );
     }
   }
@@ -470,12 +507,13 @@ export async function provisionStudentAccount(
       accountStatus: 'APPROVED',
       approvalStatus: 'approved',
     };
-    if (authUid && !authUid.startsWith('UID_')) stuUpdates.uid = authUid;
+    if (authUid && !isPlaceholderUid(authUid)) stuUpdates.uid = authUid;
     try {
       await setDoc(doc(db, COLLECTIONS.STUDENTS, targetDocId), stuUpdates, { merge: true });
     } catch (err: any) {
+      const callerInfo = await getCallerAuthDebugSummary();
       throw new Error(
-        `Permission error updating students/${targetDocId} (admin=${adminUser.uid}, college=${collegeId}): ${err?.message || err}`
+        `Permission error updating students/${targetDocId} (${callerInfo}): ${err?.message || err}`
       );
     }
   }

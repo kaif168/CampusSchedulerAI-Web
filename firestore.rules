@@ -93,15 +93,26 @@ service cloud.firestore {
     }
 
     function isUserDocActive(d) {
-      let blockedStatuses = ['DEACTIVATED', 'SUSPENDED', 'REJECTED', 'PENDING', 'PENDING_APPROVAL', 'PENDING_VERIFICATION', 'ARCHIVED'];
+      let hardBlockedStatuses = ['DEACTIVATED', 'SUSPENDED', 'REJECTED', 'ARCHIVED'];
+      let pendingStatuses = ['PENDING', 'PENDING_APPROVAL', 'PENDING_VERIFICATION'];
       let acctStatusUpper = ('accountStatus' in d && d.accountStatus is string) ? d.accountStatus.upper() : '';
       let statusUpper = ('status' in d && d.status is string) ? d.status.upper() : '';
+      let approvalUpper = ('approvalStatus' in d && d.approvalStatus is string) ? d.approvalStatus.upper() : '';
+      let isExplicitlyApproved =
+        ('active' in d && d.active == true) ||
+        acctStatusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE'] ||
+        statusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE'] ||
+        approvalUpper == 'APPROVED';
       return (!('deleted' in d) || d.deleted != true) &&
-        !(acctStatusUpper in blockedStatuses) &&
-        !(statusUpper in blockedStatuses) &&
-        (!('active' in d) || d.active != false ||
-          acctStatusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE'] ||
-          statusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE']);
+        !(acctStatusUpper in hardBlockedStatuses) &&
+        !(statusUpper in hardBlockedStatuses) &&
+        !(approvalUpper in hardBlockedStatuses) &&
+        (isExplicitlyApproved || (
+          !(acctStatusUpper in pendingStatuses) &&
+          !(statusUpper in pendingStatuses) &&
+          approvalUpper != 'PENDING' &&
+          (!('active' in d) || d.active != false)
+        ));
     }
 
     function isActiveUser() {
@@ -977,8 +988,9 @@ service cloud.firestore {
         isOfficialOwner() ||
         (isAuthenticated() &&
           request.auth.uid == userId &&
-          areImmutableFieldsUnchanged(['active', 'deleted', 'accountStatus', 'approvalStatus', 'role', 'collegeId', 'approvedByUid', 'approvedAt', 'rejectionReason'])) ||
+          areImmutableFieldsUnchanged(['active', 'deleted', 'accountStatus', 'approvalStatus', 'status', 'subscriptionStatus', 'role', 'collegeId', 'approvedByUid', 'approvedAt', 'rejectionReason'])) ||
         (isCollegeAdmin() &&
+          request.auth.uid != userId &&
           (!('collegeId' in resource.data) ||
            resource.data.collegeId == null ||
            resource.data.collegeId == '' ||

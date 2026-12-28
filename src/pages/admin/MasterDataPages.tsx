@@ -20,6 +20,7 @@ import {
   deleteDocument,
   fetchCollection,
   getRecordDocId,
+  isPlaceholderUid,
   provisionStudentAccount,
   provisionTeacherAccount,
   ProvisionOptions,
@@ -248,6 +249,7 @@ export function FacultyManagementPage() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
   const [editing, setEditing] = useState<Partial<Faculty> | null>(null);
   const [provisionTarget, setProvisionTarget] = useState<ProvisionTarget | null>(null);
 
@@ -263,6 +265,7 @@ export function FacultyManagementPage() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
     if (!editing?.name?.trim() || !editing?.email?.trim()) return;
     const id = editing.id ? getRecordDocId(editing as Faculty) || editing.id : `FAC_${Date.now()}`;
     const desig = editing.designation || 'Assistant Professor';
@@ -287,10 +290,14 @@ export function FacultyManagementPage() {
       qualifiedSubjectIds: editing.qualifiedSubjectIds || [],
       status: editing.status || 'ACTIVE',
     };
-    await saveDocument(COLLECTIONS.FACULTY, id, payload);
-    setEditing(null);
-    setStatusMsg(`Saved faculty record: ${payload.name}`);
-    load();
+    try {
+      await saveDocument(COLLECTIONS.FACULTY, id, payload);
+      setEditing(null);
+      setStatusMsg(`Saved faculty record: ${payload.name}`);
+      load();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Failed to save faculty record.');
+    }
   };
 
   const handleProvision = (f: Faculty) => {
@@ -300,7 +307,7 @@ export function FacultyManagementPage() {
       name: f.name || 'Faculty Member',
       subtitle: `${f.designation || 'Faculty'} • ${f.departmentId || 'CSE'}`,
       email: f.email || '',
-      alreadyLinked: Boolean((f.uid && !f.uid.startsWith('UID_')) || f.authProvisioned),
+      alreadyLinked: Boolean(!isPlaceholderUid(f.uid) || f.authProvisioned),
       onProvision: (opts) => provisionTeacherAccount(f, currentUser, opts),
     });
   };
@@ -319,6 +326,11 @@ export function FacultyManagementPage() {
   return (
     <DashboardLayout title="Faculty & Workload Management" subtitle={`${list.length} faculty records synced with Cloud Firestore`}>
       <div className="space-y-4">
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+            {errorMsg}
+          </div>
+        )}
         {statusMsg && (
           <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-campus-900">
             {statusMsg}
@@ -444,7 +456,7 @@ export function FacultyManagementPage() {
                         <div className="text-[11px] text-slate-400">{f.specialization || f.expertise || '—'}</div>
                       </td>
                       <td className="p-3">
-                        {(f.uid && !f.uid.startsWith('UID_')) || f.authProvisioned ? (
+                        {!isPlaceholderUid(f.uid) || f.authProvisioned ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             PROVISIONED
                           </span>
@@ -516,6 +528,8 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
   const [secFilter, setSecFilter] = useState('ALL');
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [savingStudent, setSavingStudent] = useState(false);
   const [form, setForm] = useState({ usn: '', name: '', email: '', phone: '', semester: '7', section: 'A' });
   const [editingStudent, setEditingStudent] = useState<Student | null>(null);
   const [provisionTarget, setProvisionTarget] = useState<ProvisionTarget | null>(null);
@@ -540,7 +554,15 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
 
   const handleAdd = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg('');
+    setStatusMsg('');
     const usn = form.usn.trim().toUpperCase();
+    const name = form.name.trim();
+    const email = form.email.trim().toLowerCase();
+    if (!usn || !name || !email) {
+      setErrorMsg('Please enter USN, Student Full Name, and Email ID.');
+      return;
+    }
     const sem = extractSemesterNumber(form.semester) || 7;
     const sec = normalizeSection(form.section) || 'A';
     const id = `STU_${collegeId}_${usn.replace(/[^a-zA-Z0-9]/g, '')}`;
@@ -551,39 +573,54 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
       departmentId: currentUser?.departmentId || 'DEP_1791378689578',
       usn,
       rollNumber: usn,
-      name: form.name.trim(),
-      email: form.email.trim().toLowerCase(),
+      name,
+      email,
       phone: form.phone.trim(),
       semester: sem,
       section: sec,
       sectionName: sec,
     };
-    await saveDocument(COLLECTIONS.STUDENTS, id, s);
-    setForm({ usn: '', name: '', email: '', phone: '', semester: '7', section: 'A' });
-    setStatusMsg(`Student ${s.name} (${usn}) saved to Firestore.`);
-    load();
+    setSavingStudent(true);
+    try {
+      await saveDocument(COLLECTIONS.STUDENTS, id, s);
+      setForm({ usn: '', name: '', email: '', phone: '', semester: '7', section: 'A' });
+      setStatusMsg(`Student ${s.name} (${usn}) saved to Firestore.`);
+      load();
+    } catch (err: any) {
+      setErrorMsg(
+        `Unable to add student (${usn}): ${err?.message || err}. Please verify your College Admin permissions.`
+      );
+    } finally {
+      setSavingStudent(false);
+    }
   };
 
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingStudent) return;
+    setErrorMsg('');
     const docId = getRecordDocId(editingStudent);
     const usn = (editingStudent.usn || '').trim().toUpperCase();
     const sem = extractSemesterNumber(String(editingStudent.semester)) || 7;
     const sec = normalizeSection(editingStudent.section) || 'A';
-    await saveDocument(COLLECTIONS.STUDENTS, docId, {
-      name: editingStudent.name.trim(),
-      email: (editingStudent.email || '').trim().toLowerCase(),
-      phone: (editingStudent.phone || '').trim(),
-      usn,
-      rollNumber: usn,
-      semester: sem,
-      section: sec,
-      sectionName: sec,
-    });
-    setStatusMsg(`Updated student ${editingStudent.name} (${usn}).`);
-    setEditingStudent(null);
-    load();
+    try {
+      await saveDocument(COLLECTIONS.STUDENTS, docId, {
+        collegeId: editingStudent.collegeId || collegeId,
+        name: editingStudent.name.trim(),
+        email: (editingStudent.email || '').trim().toLowerCase(),
+        phone: String(editingStudent.phone ?? '').trim(),
+        usn,
+        rollNumber: usn,
+        semester: sem,
+        section: sec,
+        sectionName: sec,
+      });
+      setStatusMsg(`Updated student ${editingStudent.name} (${usn}).`);
+      setEditingStudent(null);
+      load();
+    } catch (err: any) {
+      setErrorMsg(`Unable to update student (${usn}): ${err?.message || err}`);
+    }
   };
 
   const handleProvisionStudent = (s: Student) => {
@@ -593,7 +630,7 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
       name: `${s.name} (${s.usn})`,
       subtitle: `Semester ${s.semester} • Section ${s.section}`,
       email: s.email || '',
-      alreadyLinked: Boolean((s.uid && !s.uid.startsWith('UID_')) || s.authProvisioned),
+      alreadyLinked: Boolean(!isPlaceholderUid(s.uid) || s.authProvisioned),
       onProvision: (opts) => provisionStudentAccount(s, currentUser, opts),
     });
   };
@@ -618,6 +655,11 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
       subtitle={`${filtered.length} of ${students.length} students displayed`}
     >
       <div className="space-y-4">
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-semibold text-red-800">
+            {errorMsg}
+          </div>
+        )}
         {statusMsg && (
           <div className="p-3 rounded-xl bg-blue-50 border border-blue-200 text-xs font-semibold text-campus-900">
             {statusMsg}
@@ -666,8 +708,12 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
               onChange={(e) => setForm({ ...form, section: e.target.value })}
               className="px-3 py-2 text-xs border border-slate-300 rounded-lg"
             />
-            <button type="submit" className="px-4 py-2 rounded-lg bg-campus-700 hover:bg-campus-800 text-white text-xs font-bold">
-              + Add Student
+            <button
+              type="submit"
+              disabled={savingStudent}
+              className="px-4 py-2 rounded-lg bg-campus-700 hover:bg-campus-800 disabled:opacity-60 text-white text-xs font-bold"
+            >
+              {savingStudent ? 'Adding...' : '+ Add Student'}
             </button>
           </form>
         )}
@@ -829,7 +875,7 @@ export function StudentManagementPage({ teacherMode = false }: { teacherMode?: b
                     </td>
                     {!teacherMode && (
                       <td className="p-3">
-                        {(s.uid && !s.uid.startsWith('UID_')) || s.authProvisioned ? (
+                        {!isPlaceholderUid(s.uid) || s.authProvisioned ? (
                           <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                             PROVISIONED
                           </span>
