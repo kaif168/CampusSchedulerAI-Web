@@ -82,7 +82,7 @@ service cloud.firestore {
 
     function userRole() {
       return userExists() && ('role' in getUserData()) && getUserData().role is string
-        ? getUserData().role
+        ? getUserData().role.upper()
         : '';
     }
 
@@ -92,10 +92,14 @@ service cloud.firestore {
         : '';
     }
 
+    function isUserDocActive(d) {
+      return (!('deleted' in d) || d.deleted != true) &&
+        (!('active' in d) || d.active != false ||
+          ('accountStatus' in d && d.accountStatus is string && d.accountStatus.upper() in ['APPROVED', 'ACTIVE']));
+    }
+
     function isActiveUser() {
-      return userExists() &&
-        (!('deleted' in getUserData()) || getUserData().deleted != true) &&
-        (!('active' in getUserData()) || getUserData().active != false);
+      return userExists() && isUserDocActive(getUserData());
     }
 
     function officialOwnerExists() {
@@ -110,12 +114,13 @@ service cloud.firestore {
     function isOfficialOwner() {
       return isAuthenticated() && (
         ('officialOwner' in request.auth.token && request.auth.token.officialOwner == true) ||
-        ('role' in request.auth.token && request.auth.token.role == 'OFFICIAL_OWNER') ||
+        ('role' in request.auth.token && request.auth.token.role is string && request.auth.token.role.upper() == 'OFFICIAL_OWNER') ||
         (officialOwnerExists() &&
           ('active' in getOfficialOwnerData()) &&
           getOfficialOwnerData().active == true &&
           ('role' in getOfficialOwnerData()) &&
-          getOfficialOwnerData().role == 'OFFICIAL_OWNER') ||
+          getOfficialOwnerData().role is string &&
+          getOfficialOwnerData().role.upper() == 'OFFICIAL_OWNER') ||
         (isActiveUser() && userRole() in ['OFFICIAL_OWNER', 'OWNER'])
       );
     }
@@ -162,6 +167,13 @@ service cloud.firestore {
       return !(field in data) ||
         data[field] == null ||
         (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isValidOptionalPhone(data, field) {
+      return !(field in data) ||
+        data[field] == null ||
+        (data[field] is string && data[field].size() <= 40) ||
+        data[field] is number;
     }
 
     function isValidOptionalBool(data, field) {
@@ -287,14 +299,14 @@ service cloud.firestore {
         isValidOptionalString(data, 'id', 128) &&
         ('name' in data) && isValidString(data.name, 1, 200) &&
         ('email' in data) && isValidString(data.email, 3, 254) &&
-        ('role' in data) && data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN', 'HOD', 'TEACHER', 'FACULTY', 'STUDENT'] &&
+        ('role' in data) && data.role is string && data.role.upper() in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN', 'HOD', 'TEACHER', 'FACULTY', 'STUDENT'] &&
         isValidOptionalString(data, 'collegeId', 128) &&
         isValidOptionalString(data, 'collegeName', 250) &&
         isValidOptionalString(data, 'collegeCode', 64) &&
         isValidOptionalString(data, 'collegeAddress', 500) &&
         isValidOptionalString(data, 'departmentId', 128) &&
         isValidOptionalString(data, 'departmentName', 200) &&
-        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalPhone(data, 'phone') &&
         isValidOptionalString(data, 'specialization', 200) &&
         isValidOptionalString(data, 'designation', 150) &&
         isValidOptionalString(data, 'qualification', 200) &&
@@ -486,6 +498,7 @@ service cloud.firestore {
     function isValidTenantRecord(data) {
       return ('collegeId' in data) && isValidString(data.collegeId, 1, 128) &&
         isValidOptionalString(data, 'id', 128) &&
+        isValidOptionalString(data, 'studentId', 128) &&
         isValidOptionalString(data, 'departmentId', 128) &&
         isValidOptionalString(data, 'name', 300) &&
         isValidOptionalString(data, 'departmentName', 300) &&
@@ -493,21 +506,38 @@ service cloud.firestore {
         isValidOptionalString(data, 'departmentCode', 100) &&
         isValidOptionalString(data, 'description', 5000) &&
         isValidOptionalString(data, 'email', 254) &&
-        isValidOptionalString(data, 'phone', 40) &&
+        isValidOptionalPhone(data, 'phone') &&
         isValidOptionalString(data, 'uid', 128) &&
         isValidOptionalString(data, 'usn', 64) &&
+        isValidOptionalString(data, 'rollNumber', 64) &&
         isValidOptionalString(data, 'employeeId', 64) &&
+        isValidOptionalString(data, 'shortName', 64) &&
+        isValidOptionalString(data, 'designation', 150) &&
+        isValidOptionalString(data, 'qualification', 200) &&
+        isValidOptionalString(data, 'specialization', 200) &&
+        isValidOptionalString(data, 'experience', 100) &&
+        isValidOptionalString(data, 'expertise', 500) &&
         isValidOptionalString(data, 'subjectName', 250) &&
         isValidOptionalSem(data, 'semester') &&
         isValidOptionalString(data, 'section', 64) &&
         isValidOptionalString(data, 'sectionId', 64) &&
+        isValidOptionalString(data, 'sectionName', 64) &&
         isValidOptionalString(data, 'batch', 64) &&
         isValidOptionalString(data, 'classTeacherId', 128) &&
         isValidOptionalString(data, 'classTeacherUid', 128) &&
         isValidOptionalString(data, 'classTeacherName', 200) &&
+        isValidOptionalString(data, 'classTeacherEmail', 254) &&
+        isValidOptionalString(data, 'classTeacherFacultyId', 128) &&
         isValidOptionalBool(data, 'active') &&
+        isValidOptionalBool(data, 'authProvisioned') &&
+        isValidOptionalString(data, 'provisionStatus', 64) &&
+        isValidOptionalTimestampOrNumber(data, 'provisionedAt') &&
+        isValidOptionalString(data, 'status', 64) &&
         isValidOptionalString(data, 'accountStatus', 64) &&
         isValidOptionalString(data, 'approvalStatus', 64) &&
+        isValidOptionalNumber(data, 'workloadHours') &&
+        isValidOptionalNumber(data, 'maxWorkloadHours') &&
+        isValidOptionalNumber(data, 'maxLoadPerWeek') &&
         isValidOptionalTimestampOrNumber(data, 'createdAt') &&
         isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
         isValidOptionalList(data, 'slots', 250) &&
@@ -895,7 +925,7 @@ service cloud.firestore {
         (isCollegeAdmin() &&
           ('collegeId' in request.resource.data) &&
           isSameCollege(request.resource.data.collegeId) &&
-          !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN'])) ||
+          !(request.resource.data.role.upper() in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN'])) ||
         (isAuthenticated() &&
           request.auth.uid == userId &&
           request.resource.data.role in ['TEACHER', 'STUDENT', 'COLLEGE_ADMIN'] &&
@@ -917,18 +947,20 @@ service cloud.firestore {
           request.auth.uid == userId &&
           areImmutableFieldsUnchanged(['active', 'deleted', 'accountStatus', 'approvalStatus', 'role', 'collegeId', 'approvedByUid', 'approvedAt', 'rejectionReason'])) ||
         (isCollegeAdmin() &&
-          ('collegeId' in resource.data) &&
-          isSameCollege(resource.data.collegeId) &&
+          (!('collegeId' in resource.data) ||
+           resource.data.collegeId == null ||
+           resource.data.collegeId == '' ||
+           isSameCollege(resource.data.collegeId)) &&
           ('collegeId' in request.resource.data) &&
           isSameCollege(request.resource.data.collegeId) &&
-          (!('role' in resource.data) || !(resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN'])) &&
-          !(request.resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+          (!('role' in resource.data) || !(resource.data.role is string) || !(resource.data.role.upper() in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN'])) &&
+          !(request.resource.data.role.upper() in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN']))
       );
       allow delete: if isOfficialOwner() || (
         isCollegeAdmin() &&
         ('collegeId' in resource.data) &&
         isSameCollege(resource.data.collegeId) &&
-        (!('role' in resource.data) || !(resource.data.role in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN']))
+        (!('role' in resource.data) || !(resource.data.role is string) || !(resource.data.role.upper() in ['OFFICIAL_OWNER', 'OWNER', 'COLLEGE_ADMIN', 'ADMIN']))
       );
     }
 
@@ -1071,14 +1103,26 @@ service cloud.firestore {
     }
 
     match /faculty/{facultyId} {
-      allow read: if isOfficialOwner() ||
-        (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId)) ||
-        (isAuthenticated() && (
+      allow get: if isAuthenticated() && (
+        (resource == null && (isCollegeAdmin() || isOfficialOwner())) ||
+        (resource != null && (
+          isOfficialOwner() ||
+          ('collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
           facultyId == request.auth.uid ||
           facultyId == ('FAC_' + request.auth.uid) ||
           ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
           isTokenEmailMatch(resource.data)
-        ));
+        ))
+      );
+      allow list: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
+          facultyId == request.auth.uid ||
+          facultyId == ('FAC_' + request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          isTokenEmailMatch(resource.data)
+        )
+      );
       allow create: if (
         isOfficialOwner() ||
         (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
@@ -1092,7 +1136,13 @@ service cloud.firestore {
       ) && isValidTenantRecord(request.resource.data);
       allow update: if (
         isOfficialOwner() ||
-        (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isCollegeAdmin() &&
+          (!('collegeId' in resource.data) ||
+           resource.data.collegeId == null ||
+           resource.data.collegeId == '' ||
+           isSameCollege(resource.data.collegeId)) &&
+          ('collegeId' in request.resource.data) &&
+          isSameCollege(request.resource.data.collegeId)) ||
         (isAuthenticated() &&
           isTokenEmailMatch(resource.data) &&
           (!('uid' in resource.data) || resource.data.uid == null || resource.data.uid == '' || resource.data.uid == request.auth.uid) &&
@@ -1104,14 +1154,26 @@ service cloud.firestore {
     }
 
     match /students/{studentId} {
-      allow read: if isOfficialOwner() ||
-        (isAuthenticated() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId)) ||
-        (isAuthenticated() && (
+      allow get: if isAuthenticated() && (
+        (resource == null && (isCollegeAdmin() || isOfficialOwner())) ||
+        (resource != null && (
+          isOfficialOwner() ||
+          ('collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
           studentId == request.auth.uid ||
           studentId == ('STU_' + request.auth.uid) ||
           ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
           isTokenEmailMatch(resource.data)
-        ));
+        ))
+      );
+      allow list: if isOfficialOwner() || (
+        isAuthenticated() && (
+          ('collegeId' in resource.data && isSameCollege(resource.data.collegeId)) ||
+          studentId == request.auth.uid ||
+          studentId == ('STU_' + request.auth.uid) ||
+          ('uid' in resource.data && resource.data.uid == request.auth.uid) ||
+          isTokenEmailMatch(resource.data)
+        )
+      );
       allow create: if (
         isOfficialOwner() ||
         (isCollegeAdmin() && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
@@ -1125,7 +1187,13 @@ service cloud.firestore {
       ) && isValidTenantRecord(request.resource.data);
       allow update: if (
         isOfficialOwner() ||
-        (isCollegeAdmin() && ('collegeId' in resource.data) && isSameCollege(resource.data.collegeId) && ('collegeId' in request.resource.data) && isSameCollege(request.resource.data.collegeId)) ||
+        (isCollegeAdmin() &&
+          (!('collegeId' in resource.data) ||
+           resource.data.collegeId == null ||
+           resource.data.collegeId == '' ||
+           isSameCollege(resource.data.collegeId)) &&
+          ('collegeId' in request.resource.data) &&
+          isSameCollege(request.resource.data.collegeId)) ||
         (isAuthenticated() &&
           isTokenEmailMatch(resource.data) &&
           (!('uid' in resource.data) || resource.data.uid == null || resource.data.uid == '' || resource.data.uid == request.auth.uid) &&

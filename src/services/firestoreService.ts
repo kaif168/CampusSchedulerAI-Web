@@ -16,6 +16,7 @@ import {
   createUserWithEmailAndPassword,
   sendEmailVerification,
   sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
 import { auth, db, COLLECTIONS, getSecondaryAuth } from '../config/firebase';
@@ -134,22 +135,63 @@ function isValidEmailFormat(email: string): boolean {
 
 async function resolveActualDocId(
   colName: string,
-  record: { id?: string; email?: string; usn?: string }
+  record: { id?: string; email?: string; usn?: string; collegeId?: string },
+  fallbackCollegeId?: string
 ): Promise<string> {
   const regId = docIdRegistry.get(record as object);
   if (regId) {
-    const snap = await getDoc(doc(db, colName, regId));
-    if (snap.exists()) return regId;
+    try {
+      const snap = await getDoc(doc(db, colName, regId));
+      if (snap.exists()) return regId;
+    } catch {
+      // Ignore permission/missing doc on speculative ID lookup
+    }
   }
   if (record.id) {
-    const snap = await getDoc(doc(db, colName, record.id));
-    if (snap.exists()) return record.id;
-    const q = await getDocs(query(collection(db, colName), where('id', '==', record.id)));
-    if (!q.empty) return q.docs[0].id;
+    try {
+      const snap = await getDoc(doc(db, colName, record.id));
+      if (snap.exists()) return record.id;
+    } catch {
+      // Ignore permission/missing doc on speculative ID lookup
+    }
+    const effectiveCollegeId = record.collegeId || fallbackCollegeId;
+    try {
+      const q = effectiveCollegeId
+        ? await getDocs(
+            query(
+              collection(db, colName),
+              where('collegeId', '==', effectiveCollegeId),
+              where('id', '==', record.id)
+            )
+          )
+        : await getDocs(query(collection(db, colName), where('id', '==', record.id)));
+      if (!q.empty) return q.docs[0].id;
+    } catch {
+      // Ignore fallback query errors
+    }
   }
   if (record.usn) {
-    const snap = await getDoc(doc(db, colName, record.usn));
-    if (snap.exists()) return record.usn;
+    try {
+      const snap = await getDoc(doc(db, colName, record.usn));
+      if (snap.exists()) return record.usn;
+    } catch {
+      // Ignore permission/missing doc
+    }
+    const effectiveCollegeId = record.collegeId || fallbackCollegeId;
+    if (effectiveCollegeId) {
+      try {
+        const q = await getDocs(
+          query(
+            collection(db, colName),
+            where('collegeId', '==', effectiveCollegeId),
+            where('usn', '==', record.usn)
+          )
+        );
+        if (!q.empty) return q.docs[0].id;
+      } catch {
+        // Ignore fallback query errors
+      }
+    }
   }
   return record.id || '';
 }
@@ -217,8 +259,23 @@ export async function provisionTeacherAccount(
   } catch (err: any) {
     await signOut(secondaryAuth).catch(() => {});
     if (err?.code === 'auth/email-already-in-use') {
-      const existing = await findExistingUserDocByEmail(cleanEmail);
-      if (existing) authUid = existing.uid;
+      if (!authUid) {
+        try {
+          const existing = await findExistingUserDocByEmail(cleanEmail);
+          if (existing) authUid = existing.uid;
+        } catch {
+          // Ignore lookup miss
+        }
+      }
+      if (!authUid && customPassword) {
+        try {
+          const signInCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, customPassword);
+          authUid = signInCred.user.uid;
+          await signOut(secondaryAuth).catch(() => {});
+        } catch {
+          await signOut(secondaryAuth).catch(() => {});
+        }
+      }
       resetStatus = await dispatchPasswordSetupEmail(auth, cleanEmail);
     } else if (err?.code === 'auth/invalid-email') {
       throw new Error(`Invalid email format: ${cleanEmail}`);
@@ -229,34 +286,44 @@ export async function provisionTeacherAccount(
     }
   }
 
-  const collegeId = faculty.collegeId || adminUser.collegeId;
+  const collegeId = (faculty.collegeId || adminUser.collegeId || '').trim();
+  const safeName = String(faculty.name || cleanEmail.split('@')[0] || 'Faculty Member').trim().slice(0, 200);
+  const safePhone = String(faculty.phone ?? '').trim().slice(0, 40);
   if (authUid && !authUid.startsWith('UID_')) {
     const userDoc: User = {
       uid: authUid,
-      name: faculty.name,
+      name: safeName,
       email: cleanEmail,
       role: 'TEACHER',
       collegeId,
       departmentId: faculty.departmentId || adminUser.departmentId || 'DEP_1791378689578',
-      phone: faculty.phone || '',
-      designation: faculty.designation || 'Faculty',
-      specialization: faculty.specialization || '',
-      qualification: faculty.qualification || '',
-      experience: faculty.experience || '',
-      expertise: faculty.expertise || '',
+      phone: safePhone,
+      designation: String(faculty.designation || 'Faculty').slice(0, 150),
+      specialization: String(faculty.specialization || '').slice(0, 200),
+      qualification: String(faculty.qualification || '').slice(0, 200),
+      experience: String(faculty.experience || '').slice(0, 100),
+      expertise: String(faculty.expertise || '').slice(0, 500),
       active: true,
+      accountStatus: 'APPROVED',
+      approvalStatus: 'approved',
+      updatedAt: Date.now(),
       createdAt: Date.now(),
-    };
+    } as User;
     await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
   }
 
-  const targetDocId = await resolveActualDocId(COLLECTIONS.FACULTY, faculty);
+  const targetDocId = await resolveActualDocId(COLLECTIONS.FACULTY, faculty, collegeId);
   if (targetDocId) {
     const facUpdates: Record<string, any> = {
+      collegeId,
       email: cleanEmail,
+      phone: safePhone,
       authProvisioned: true,
       provisionStatus: 'PROVISIONED',
       provisionedAt: Date.now(),
+      active: true,
+      accountStatus: 'APPROVED',
+      approvalStatus: 'approved',
     };
     if (authUid && !authUid.startsWith('UID_')) facUpdates.uid = authUid;
     await setDoc(doc(db, COLLECTIONS.FACULTY, targetDocId), facUpdates, { merge: true });
@@ -320,8 +387,23 @@ export async function provisionStudentAccount(
   } catch (err: any) {
     await signOut(secondaryAuth).catch(() => {});
     if (err?.code === 'auth/email-already-in-use') {
-      const existing = await findExistingUserDocByEmail(cleanEmail);
-      if (existing) authUid = existing.uid;
+      if (!authUid) {
+        try {
+          const existing = await findExistingUserDocByEmail(cleanEmail);
+          if (existing) authUid = existing.uid;
+        } catch {
+          // Ignore lookup miss
+        }
+      }
+      if (!authUid && customPassword) {
+        try {
+          const signInCred = await signInWithEmailAndPassword(secondaryAuth, cleanEmail, customPassword);
+          authUid = signInCred.user.uid;
+          await signOut(secondaryAuth).catch(() => {});
+        } catch {
+          await signOut(secondaryAuth).catch(() => {});
+        }
+      }
       resetStatus = await dispatchPasswordSetupEmail(auth, cleanEmail);
     } else if (err?.code === 'auth/invalid-email') {
       throw new Error(`Invalid email format: ${cleanEmail}`);
@@ -332,32 +414,43 @@ export async function provisionStudentAccount(
     }
   }
 
-  const collegeId = student.collegeId || adminUser.collegeId;
+  const collegeId = (student.collegeId || adminUser.collegeId || '').trim();
+  const safeName = String(student.name || cleanEmail.split('@')[0] || 'Student').trim().slice(0, 200);
+  const safePhone = String(student.phone ?? '').trim().slice(0, 40);
+  const safeUsn = String(student.usn ?? '').trim().slice(0, 64);
   if (authUid && !authUid.startsWith('UID_')) {
     const userDoc: User = {
       uid: authUid,
-      name: student.name,
+      name: safeName,
       email: cleanEmail,
       role: 'STUDENT',
       collegeId,
       departmentId: student.departmentId || adminUser.departmentId || 'DEP_1791378689578',
-      phone: student.phone || '',
-      usn: student.usn,
+      phone: safePhone,
+      usn: safeUsn,
       semester: String(student.semester || 7),
-      sectionId: student.section || 'A',
+      sectionId: String(student.section || 'A'),
       active: true,
+      accountStatus: 'APPROVED',
+      approvalStatus: 'approved',
+      updatedAt: Date.now(),
       createdAt: Date.now(),
-    };
+    } as User;
     await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
   }
 
-  const targetDocId = await resolveActualDocId(COLLECTIONS.STUDENTS, student);
+  const targetDocId = await resolveActualDocId(COLLECTIONS.STUDENTS, student, collegeId);
   if (targetDocId) {
     const stuUpdates: Record<string, any> = {
+      collegeId,
       email: cleanEmail,
+      phone: safePhone,
       authProvisioned: true,
       provisionStatus: 'PROVISIONED',
       provisionedAt: Date.now(),
+      active: true,
+      accountStatus: 'APPROVED',
+      approvalStatus: 'approved',
     };
     if (authUid && !authUid.startsWith('UID_')) stuUpdates.uid = authUid;
     await setDoc(doc(db, COLLECTIONS.STUDENTS, targetDocId), stuUpdates, { merge: true });
