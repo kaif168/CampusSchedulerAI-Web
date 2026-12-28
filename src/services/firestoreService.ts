@@ -309,7 +309,13 @@ export async function provisionTeacherAccount(
       updatedAt: Date.now(),
       createdAt: Date.now(),
     } as User;
-    await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
+    try {
+      await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
+    } catch (err: any) {
+      throw new Error(
+        `Permission error updating users/${authUid} (admin=${adminUser.uid}, adminRole=${adminUser.role}, college=${collegeId}, facCollege=${faculty.collegeId || ''}): ${err?.message || err}`
+      );
+    }
   }
 
   const targetDocId = await resolveActualDocId(COLLECTIONS.FACULTY, faculty, collegeId);
@@ -326,7 +332,13 @@ export async function provisionTeacherAccount(
       approvalStatus: 'approved',
     };
     if (authUid && !authUid.startsWith('UID_')) facUpdates.uid = authUid;
-    await setDoc(doc(db, COLLECTIONS.FACULTY, targetDocId), facUpdates, { merge: true });
+    try {
+      await setDoc(doc(db, COLLECTIONS.FACULTY, targetDocId), facUpdates, { merge: true });
+    } catch (err: any) {
+      throw new Error(
+        `Permission error updating faculty/${targetDocId} (admin=${adminUser.uid}, college=${collegeId}): ${err?.message || err}`
+      );
+    }
   }
 
   if (createdNew) {
@@ -436,7 +448,13 @@ export async function provisionStudentAccount(
       updatedAt: Date.now(),
       createdAt: Date.now(),
     } as User;
-    await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
+    try {
+      await setDoc(doc(db, COLLECTIONS.USERS, authUid), userDoc, { merge: true });
+    } catch (err: any) {
+      throw new Error(
+        `Permission error updating users/${authUid} (admin=${adminUser.uid}, adminRole=${adminUser.role}, college=${collegeId}, stuCollege=${student.collegeId || ''}): ${err?.message || err}`
+      );
+    }
   }
 
   const targetDocId = await resolveActualDocId(COLLECTIONS.STUDENTS, student, collegeId);
@@ -453,7 +471,13 @@ export async function provisionStudentAccount(
       approvalStatus: 'approved',
     };
     if (authUid && !authUid.startsWith('UID_')) stuUpdates.uid = authUid;
-    await setDoc(doc(db, COLLECTIONS.STUDENTS, targetDocId), stuUpdates, { merge: true });
+    try {
+      await setDoc(doc(db, COLLECTIONS.STUDENTS, targetDocId), stuUpdates, { merge: true });
+    } catch (err: any) {
+      throw new Error(
+        `Permission error updating students/${targetDocId} (admin=${adminUser.uid}, college=${collegeId}): ${err?.message || err}`
+      );
+    }
   }
 
   if (createdNew) {

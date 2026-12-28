@@ -11,10 +11,10 @@ rules_version = '2';
 //   - role: string (required: OFFICIAL_OWNER, OWNER, COLLEGE_ADMIN, ADMIN, HOD, TEACHER, FACULTY, STUDENT)
 //   - collegeId: string (optional/required per role, 0..128)
 //   - departmentId, departmentName, collegeName, collegeCode, collegeAddress: optional strings (<= 500)
-//   - phone, usn, degree, year, semester, sectionId, section, sectionName, facultyId: optional strings/int
-//   - active, deleted: optional bools; accountStatus, status, subscriptionStatus: optional strings
-//   - subjects: optional list (<= 100 items)
-//   - createdAt, updatedAt, deactivatedAt, reactivatedAt, archivedAt: optional number/timestamp
+//   - phone, usn, degree, year, semester, sectionId, section, sectionName, facultyId: optional strings/numbers
+//   - active, deleted, authProvisioned: optional bools; accountStatus, status, subscriptionStatus, provisionStatus: optional strings
+//   - subjects: optional list (<= 100 items); themePreference: optional string (<= 32)
+//   - createdAt, updatedAt, approvedAt, deactivatedAt, reactivatedAt, archivedAt, provisionedAt: optional number/timestamp/ISO string (<= 64)
 //
 // Collection: officialOwners/{ownerId}
 //   - uid, name, email, role ('OFFICIAL_OWNER'), active (bool), createdAt, updatedAt
@@ -93,9 +93,15 @@ service cloud.firestore {
     }
 
     function isUserDocActive(d) {
+      let blockedStatuses = ['DEACTIVATED', 'SUSPENDED', 'REJECTED', 'PENDING', 'PENDING_APPROVAL', 'PENDING_VERIFICATION', 'ARCHIVED'];
+      let acctStatusUpper = ('accountStatus' in d && d.accountStatus is string) ? d.accountStatus.upper() : '';
+      let statusUpper = ('status' in d && d.status is string) ? d.status.upper() : '';
       return (!('deleted' in d) || d.deleted != true) &&
+        !(acctStatusUpper in blockedStatuses) &&
+        !(statusUpper in blockedStatuses) &&
         (!('active' in d) || d.active != false ||
-          ('accountStatus' in d && d.accountStatus is string && d.accountStatus.upper() in ['APPROVED', 'ACTIVE']));
+          acctStatusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE'] ||
+          statusUpper in ['APPROVED', 'ACTIVE', 'COLLEGE_ACTIVE']);
     }
 
     function isActiveUser() {
@@ -184,11 +190,19 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || data[field] is number;
     }
 
+    function isValidOptionalStringOrNumber(data, field, maxLen) {
+      return !(field in data) ||
+        data[field] == null ||
+        data[field] is number ||
+        (data[field] is string && data[field].size() <= maxLen);
+    }
+
     function isValidOptionalTimestampOrNumber(data, field) {
       return !(field in data) ||
         data[field] == null ||
         data[field] is number ||
-        data[field] is timestamp;
+        data[field] is timestamp ||
+        (data[field] is string && data[field].size() <= 64);
     }
 
     function isValidOptionalList(data, field, maxSize) {
@@ -198,10 +212,7 @@ service cloud.firestore {
     }
 
     function isValidOptionalSem(data, field) {
-      return !(field in data) ||
-        data[field] == null ||
-        data[field] is int ||
-        (data[field] is string && data[field].size() <= 40);
+      return isValidOptionalStringOrNumber(data, field, 40);
     }
 
     function areImmutableFieldsUnchanged(fields) {
@@ -310,12 +321,12 @@ service cloud.firestore {
         isValidOptionalString(data, 'specialization', 200) &&
         isValidOptionalString(data, 'designation', 150) &&
         isValidOptionalString(data, 'qualification', 200) &&
-        isValidOptionalString(data, 'experience', 100) &&
+        isValidOptionalStringOrNumber(data, 'experience', 100) &&
         isValidOptionalString(data, 'expertise', 500) &&
         isValidOptionalString(data, 'usn', 64) &&
         isValidOptionalString(data, 'degree', 100) &&
-        isValidOptionalString(data, 'year', 40) &&
-        isValidOptionalSem(data, 'semester') &&
+        isValidOptionalStringOrNumber(data, 'year', 100) &&
+        isValidOptionalStringOrNumber(data, 'semester', 100) &&
         isValidOptionalString(data, 'sectionId', 64) &&
         isValidOptionalString(data, 'section', 64) &&
         isValidOptionalString(data, 'sectionName', 64) &&
@@ -331,7 +342,11 @@ service cloud.firestore {
         isValidOptionalString(data, 'archivedByEmail', 254) &&
         isValidOptionalString(data, 'fcmToken', 512) &&
         isValidOptionalString(data, 'provisionStatus', 64) &&
-        (!( 'themePreference' in data) || data.themePreference == null || data.themePreference in ['light', 'dark', 'system']) &&
+        (!('themePreference' in data) ||
+          data.themePreference == null ||
+          (data.themePreference is string &&
+            data.themePreference.size() <= 32 &&
+            data.themePreference.lower() in ['', 'light', 'dark', 'system'])) &&
         isValidOptionalBool(data, 'active') &&
         isValidOptionalBool(data, 'deleted') &&
         isValidOptionalBool(data, 'authProvisioned') &&
@@ -342,7 +357,8 @@ service cloud.firestore {
         isValidOptionalTimestampOrNumber(data, 'deactivatedAt') &&
         isValidOptionalTimestampOrNumber(data, 'reactivatedAt') &&
         isValidOptionalTimestampOrNumber(data, 'archivedAt') &&
-        isValidOptionalTimestampOrNumber(data, 'provisionedAt');
+        isValidOptionalTimestampOrNumber(data, 'provisionedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'themeUpdatedAt');
     }
 
     function isValidOfficialOwner(data) {
@@ -509,26 +525,35 @@ service cloud.firestore {
         isValidOptionalPhone(data, 'phone') &&
         isValidOptionalString(data, 'uid', 128) &&
         isValidOptionalString(data, 'usn', 64) &&
-        isValidOptionalString(data, 'rollNumber', 64) &&
-        isValidOptionalString(data, 'employeeId', 64) &&
+        isValidOptionalStringOrNumber(data, 'rollNumber', 64) &&
+        isValidOptionalStringOrNumber(data, 'employeeId', 64) &&
         isValidOptionalString(data, 'shortName', 64) &&
         isValidOptionalString(data, 'designation', 150) &&
         isValidOptionalString(data, 'qualification', 200) &&
         isValidOptionalString(data, 'specialization', 200) &&
-        isValidOptionalString(data, 'experience', 100) &&
+        isValidOptionalStringOrNumber(data, 'experience', 100) &&
         isValidOptionalString(data, 'expertise', 500) &&
         isValidOptionalString(data, 'subjectName', 250) &&
+        isValidOptionalStringOrNumber(data, 'year', 100) &&
         isValidOptionalSem(data, 'semester') &&
+        isValidOptionalStringOrNumber(data, 'semesterNumber', 40) &&
         isValidOptionalString(data, 'section', 64) &&
         isValidOptionalString(data, 'sectionId', 64) &&
         isValidOptionalString(data, 'sectionName', 64) &&
-        isValidOptionalString(data, 'batch', 64) &&
+        isValidOptionalStringOrNumber(data, 'batch', 64) &&
+        isValidOptionalString(data, 'degree', 100) &&
+        isValidOptionalString(data, 'admissionType', 100) &&
+        isValidOptionalString(data, 'photoUrl', 750000) &&
         isValidOptionalString(data, 'classTeacherId', 128) &&
         isValidOptionalString(data, 'classTeacherUid', 128) &&
         isValidOptionalString(data, 'classTeacherName', 200) &&
         isValidOptionalString(data, 'classTeacherEmail', 254) &&
         isValidOptionalString(data, 'classTeacherFacultyId', 128) &&
         isValidOptionalBool(data, 'active') &&
+        isValidOptionalBool(data, 'deleted') &&
+        isValidOptionalBool(data, 'isLab') &&
+        isValidOptionalBool(data, 'lab') &&
+        isValidOptionalBool(data, 'available') &&
         isValidOptionalBool(data, 'authProvisioned') &&
         isValidOptionalString(data, 'provisionStatus', 64) &&
         isValidOptionalTimestampOrNumber(data, 'provisionedAt') &&
@@ -538,8 +563,15 @@ service cloud.firestore {
         isValidOptionalNumber(data, 'workloadHours') &&
         isValidOptionalNumber(data, 'maxWorkloadHours') &&
         isValidOptionalNumber(data, 'maxLoadPerWeek') &&
+        isValidOptionalNumber(data, 'studentCount') &&
+        isValidOptionalNumber(data, 'capacity') &&
         isValidOptionalTimestampOrNumber(data, 'createdAt') &&
         isValidOptionalTimestampOrNumber(data, 'updatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'approvedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'deactivatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'reactivatedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'archivedAt') &&
+        isValidOptionalTimestampOrNumber(data, 'publishedAt') &&
         isValidOptionalList(data, 'slots', 250) &&
         isValidOptionalList(data, 'qualifiedSubjectIds', 100) &&
         isValidOptionalList(data, 'supportedSubjectIds', 100) &&
